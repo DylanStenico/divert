@@ -5,10 +5,10 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
 from typing import Dict, List, Optional, Tuple, Any
 
-import sys
 import ctypes
-if sys.platform.startswith("win"):
-    from ctypes import wintypes
+from ctypes import wintypes
+import sys
+
 # ==============================================================================
 # RVR CONVERSION TABLE (ICAO Doc 9365 / EASA AIR-OPS CAT.OP.MPA.110)
 # ==============================================================================
@@ -616,21 +616,21 @@ def parse_snowtam_text(raw_text: str, ref_utc: datetime.datetime) -> List[Dict[s
         return []
 
     alerts = []
-    blocks = re.split(r"(?=[A-Z]\d{4}/\d{2}|SNOWTAM)", raw_text.upper())
+    blocks = re.split(r"(?=\b[A-Z]\d{4}/\d{2}\b|\bSNOWTAM\b)", raw_text.upper())
     for blk in blocks:
         blk = blk.strip()
         if not blk:
             continue
 
         reasons = []
-        if re.search(r"(WET\s+)?ICE", blk):
+        if re.search(r"\b(WET\s+)?ICE\b", blk):
             reasons.append("ICE rilevato")
-        if re.search(r"COMPACTED\s+SNOW", blk):
+        if re.search(r"\bCOMPACTED\s+SNOW\b", blk):
             reasons.append("COMPACTED SNOW rilevato")
-        if re.search(r"STANDING\s+WATER", blk):
+        if re.search(r"\bSTANDING\s+WATER\b", blk):
             reasons.append("STANDING WATER rilevato")
 
-        for dm in re.finditer(r"(\d{1,3})\s*MM", blk):
+        for dm in re.finditer(r"\b(\d{1,3})\s*MM\b", blk):
             depth_mm = int(dm.group(1))
             if depth_mm > 3:
                 reasons.append(f"Contaminante > 3mm ({depth_mm}mm)")
@@ -640,8 +640,8 @@ def parse_snowtam_text(raw_text: str, ref_utc: datetime.datetime) -> List[Dict[s
 
         valid_from = None
         valid_to = None
-        mb = re.search(r"B\)\s*(\d{10})", blk)
-        mc = re.search(r"C\)\s*(\d{10}|PERM)", blk)
+        mb = re.search(r"\bB\)\s*(\d{10})\b", blk)
+        mc = re.search(r"\bC\)\s*(\d{10}|PERM)\b", blk)
         if mb:
             s = mb.group(1)
             valid_from = datetime.datetime(2000 + int(s[0:2]), int(s[2:4]), int(s[4:6]), int(s[6:8]), int(s[8:10]), tzinfo=datetime.timezone.utc)
@@ -653,7 +653,7 @@ def parse_snowtam_text(raw_text: str, ref_utc: datetime.datetime) -> List[Dict[s
                 valid_to = datetime.datetime(2000 + int(s[0:2]), int(s[2:4]), int(s[4:6]), int(s[6:8]), int(s[8:10]), tzinfo=datetime.timezone.utc)
 
         if not valid_from:
-            mt = re.search(r"(\d{2})(\d{2})(\d{2})(\d{2})", blk)
+            mt = re.search(r"\b(\d{2})(\d{2})(\d{2})(\d{2})\b", blk)
             if mt:
                 try:
                     valid_from = datetime.datetime(ref_utc.year, int(mt.group(1)), int(mt.group(2)), int(mt.group(3)), int(mt.group(4)), tzinfo=datetime.timezone.utc)
@@ -678,17 +678,27 @@ def parse_snowtam_text(raw_text: str, ref_utc: datetime.datetime) -> List[Dict[s
 
 
 # ==============================================================================
-# FAST NON-BLOCKING LIVE FETCHERS (CONCURRENT + SHORT TIMEOUTS)
+# FAST NON-BLOCKING LIVE FETCHERS (TLS VERIFICATION + FALLBACK + LOGGING)
 # ==============================================================================
+import warnings
+from urllib3.exceptions import InsecureRequestWarning
+
+
+def _tls_log(msg: str) -> None:
+    ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ")
+    print(f"[{ts}] [TLS] {msg}", flush=True)
+
+
 def _wininet_request(
     url: str,
     method: str = "GET",
     post_data: Optional[str] = None,
     headers_dict: Optional[Dict[str, str]] = None,
+    ignore_cert_errors: bool = False,
 ) -> str:
     """
-    Esegue una richiesta HTTP/HTTPS su Windows tramite wininet.dll in memoria,
-    ereditando automaticamente configurazione proxy/PAC e autenticazione Windows.
+    Esegue una richiesta HTTP/HTTPS su Windows tramite wininet.dll in memoria.
+    Verifica i certificati TLS per default; ignora errori cert solo in fallback esplicito.
     """
     wininet = ctypes.WinDLL("wininet.dll", use_last_error=True)
 
@@ -717,12 +727,9 @@ def _wininet_request(
     INTERNET_FLAG_IGNORE_CERT_CN_INVALID = 0x00001000
     INTERNET_FLAG_IGNORE_CERT_DATE_INVALID = 0x00002000
 
-    flags = (
-        INTERNET_FLAG_RELOAD
-        | INTERNET_FLAG_NO_CACHE_WRITE
-        | INTERNET_FLAG_IGNORE_CERT_CN_INVALID
-        | INTERNET_FLAG_IGNORE_CERT_DATE_INVALID
-    )
+    flags = INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE
+    if ignore_cert_errors:
+        flags |= INTERNET_FLAG_IGNORE_CERT_CN_INVALID | INTERNET_FLAG_IGNORE_CERT_DATE_INVALID
     if url.lower().startswith("https"):
         flags |= INTERNET_FLAG_SECURE
 
@@ -743,7 +750,6 @@ def _wininet_request(
 
     try:
         if method.upper() == "POST" and post_data is not None:
-            # Supporto POST nativo tramite InternetConnectW + HttpOpenRequestW + HttpSendRequestW
             from urllib.parse import urlparse
 
             parsed = urlparse(url)
@@ -853,31 +859,58 @@ def _fetch_text_resilient(
     headers_dict: Optional[Dict[str, str]] = None,
     timeout: int = 8,
 ) -> str:
+    """
+    Scarica contenuti HTTP/HTTPS con verifica stretta dei certificati TLS attiva di default.
+    Solo in caso di errore certificato SSL/TLS esegue un fallback con verify=False registrando un log.
+    """
     errors = []
 
     if sys.platform.startswith("win"):
         try:
-            out = _wininet_request(url, method=method, post_data=post_data, headers_dict=headers_dict)
+            out = _wininet_request(url, method=method, post_data=post_data, headers_dict=headers_dict, ignore_cert_errors=False)
             if out and out.strip():
                 return out.strip()
         except Exception as e:
-            errors.append(f"wininet: {e}")
+            err_s = str(e)
+            if any(code in err_s for code in ("12037", "12038", "12044", "12045", "12057", "12175")):
+                _tls_log(f"WARN: Errore certificato WinINet su {url} ({err_s}) -> attivo fallback TLS")
+                try:
+                    out = _wininet_request(url, method=method, post_data=post_data, headers_dict=headers_dict, ignore_cert_errors=True)
+                    if out and out.strip():
+                        return out.strip()
+                except Exception as e2:
+                    errors.append(f"wininet_fallback: {e2}")
+            else:
+                errors.append(f"wininet: {e}")
 
+    # 1) Tentativo primario con verifica completa del certificato TLS (verify=True)
     try:
         if method.upper() == "POST":
-            r = requests.post(url, data=post_data, headers=headers_dict, timeout=timeout)
+            r = requests.post(url, data=post_data, headers=headers_dict, timeout=timeout, verify=True)
         else:
-            r = requests.get(url, headers=headers_dict, timeout=timeout)
+            r = requests.get(url, headers=headers_dict, timeout=timeout, verify=True)
         r.raise_for_status()
         return r.text.strip()
+    except requests.exceptions.SSLError as ssl_err:
+        # 2) Fallback controllato solo su errore SSL/TLS + log esplicito
+        _tls_log(f"WARN: Verifica certificato SSL fallita per {url} ({ssl_err}) -> attivo fallback senza verifica TLS")
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", InsecureRequestWarning)
+                if method.upper() == "POST":
+                    r = requests.post(url, data=post_data, headers=headers_dict, timeout=timeout, verify=False)
+                else:
+                    r = requests.get(url, headers=headers_dict, timeout=timeout, verify=False)
+                r.raise_for_status()
+                return r.text.strip()
+        except Exception as e2:
+            errors.append(f"requests_ssl_fallback: {e2}")
+            raise RuntimeError(" | ".join(errors))
     except Exception as e:
         errors.append(f"requests: {e}")
         raise RuntimeError(" | ".join(errors))
 
 
-# ==============================================================================
-# FAST NON-BLOCKING LIVE FETCHERS (CONCURRENT + SHORT TIMEOUTS)
-# ==============================================================================
 def fetch_live_metar_taf(icaos: List[str]) -> Dict[str, Dict[str, Optional[str]]]:
     results: Dict[str, Dict[str, Optional[str]]] = {
         icao: {"metar": None, "taf": None, "source": "None", "error": None} for icao in icaos
@@ -914,7 +947,7 @@ def fetch_live_metar_taf(icaos: List[str]) -> Dict[str, Dict[str, Optional[str]]
             for blk in blocks:
                 flat = re.sub(r"\s+", " ", blk.strip())
                 for icao in icaos:
-                    if re.search(rf" {icao} ", flat[:15]):
+                    if re.search(rf"\b{icao}\b", flat[:15]):
                         results[icao]["taf"] = flat
 
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -969,141 +1002,11 @@ def fetch_live_metar_taf(icaos: List[str]) -> Dict[str, Dict[str, Optional[str]]
     return results
 
 
-_AUTOROUTER_TOKEN_CACHE: Dict[str, Any] = {"token": None, "expires_at": 0.0}
-
-
-def _load_autorouter_creds() -> Tuple[Optional[str], Optional[str]]:
-    import os, json
-    user = os.environ.get("AUTOROUTER_USER", "").strip()
-    pwd = os.environ.get("AUTOROUTER_PASS", "").strip()
-    if user and pwd:
-        return user, pwd
-    for cfg_name in ("autorouter_config.json",):
-        if os.path.exists(cfg_name):
-            try:
-                with open(cfg_name, "r", encoding="utf-8") as cf:
-                    d = json.load(cf)
-                u = str(d.get("username") or d.get("email") or "").strip()
-                p = str(d.get("password") or "").strip()
-                if u and p:
-                    return u, p
-            except Exception:
-                pass
-    return None, None
-
-
-def _get_autorouter_token() -> Optional[str]:
-    import time, json
-    from urllib.parse import urlencode
-
-    now = time.monotonic()
-    if _AUTOROUTER_TOKEN_CACHE["token"] and now < _AUTOROUTER_TOKEN_CACHE["expires_at"] - 60:
-        return _AUTOROUTER_TOKEN_CACHE["token"]
-
-    user, pwd = _load_autorouter_creds()
-    if not user or not pwd:
-        return None
-
-    body = urlencode({
-        "grant_type": "client_credentials",
-        "client_id": user,
-        "client_secret": pwd,
-    })
-    raw = _fetch_text_resilient(
-        "https://api.autorouter.aero/v1.0/oauth2/token",
-        method="POST",
-        post_data=body,
-        headers_dict={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            "Content-Type": "application/x-www-form-urlencoded",
-            "Accept": "application/json",
-        },
-        timeout=8,
-    )
-    data = json.loads(raw)
-    tok = data.get("access_token")
-    exp = int(data.get("expires_in", 3600))
-    if tok:
-        _AUTOROUTER_TOKEN_CACHE["token"] = tok
-        _AUTOROUTER_TOKEN_CACHE["expires_at"] = now + exp
-    return tok
-
-
 def fetch_live_snowtams(icaos: List[str]) -> Dict[str, Dict[str, Any]]:
-    out: Dict[str, Dict[str, Any]] = {
-        icao: {"raw_snowtams": [], "status": "UNAVAILABLE", "note": "Verifica manuale / EAD"} for icao in icaos
+    """
+    Feed SNOWTAM automatico disabilitato: restituisce stato di verifica manuale/EAD.
+    """
+    return {
+        icao: {"raw_snowtams": [], "status": "UNAVAILABLE", "note": "Verifica manuale / EAD"}
+        for icao in icaos
     }
-    if not icaos:
-        return out
-
-    import json
-    from urllib.parse import quote
-
-    SNOW_KEYWORDS = ("SNOWTAM", "QMR", "COMPACTED SNOW", "STANDING WATER", "WET ICE", "ICE", "SLUSH", "RUNWAY CONDITION", "RCR")
-
-    def _is_snow_msg(msg: str) -> bool:
-        u = msg.upper()
-        return any(k in u for k in SNOW_KEYWORDS)
-
-    # Obtain Autorouter OAuth2 token once for all airports (if configured)
-    token = None
-    try:
-        token = _get_autorouter_token()
-    except Exception as e:
-        print(f"[SNOWTAM_ERR] Autorouter OAuth2 login fallito: {type(e).__name__}: {e}", flush=True)
-
-    if not token:
-        print("[SNOWTAM_INFO] Credenziali Autorouter non configurate (crea 'autorouter_config.json' con email/password gratuiti di autorouter.aero per abilitare gli SNOWTAM EAD live).", flush=True)
-        for icao in icaos:
-            out[icao]["status"] = "OFFLINE"
-            out[icao]["note"] = "Configura autorouter_config.json o usa Override"
-        return out
-
-    def _query_one(icao: str):
-        try:
-            itemas_q = quote(f'["{icao}"]')
-            url_ar = f"https://api.autorouter.aero/v1.0/notam?itemas={itemas_q}&offset=0&limit=50"
-            raw_ar = _fetch_text_resilient(
-                url_ar,
-                method="GET",
-                headers_dict={
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                    "Accept": "application/json",
-                    "Authorization": f"Bearer {token}",
-                },
-                timeout=8,
-            )
-            data_ar = json.loads(raw_ar)
-            rows = data_ar.get("rows", []) if isinstance(data_ar, dict) else (data_ar if isinstance(data_ar, list) else [])
-            snowtams = []
-            for item in rows:
-                if isinstance(item, dict):
-                    parts = [
-                        str(item.get("series", "") or ""),
-                        str(item.get("number", "") or ""),
-                        str(item.get("iteme", "") or ""),
-                        str(item.get("raw", "") or ""),
-                    ]
-                    msg = " ".join(p for p in parts if p).upper()
-                else:
-                    msg = str(item).upper()
-                if _is_snow_msg(msg):
-                    snowtams.append(msg)
-            out[icao]["raw_snowtams"] = snowtams
-            out[icao]["status"] = "OK"
-            out[icao]["note"] = f"{len(snowtams)} SNOWTAM/Contam (EAD)" if snowtams else "Nessun SNOWTAM (EAD)"
-            print(f"[SNOWTAM] {icao}: AUTOROUTER_EAD OK (tot_notam={len(rows)}, snow={len(snowtams)})", flush=True)
-        except Exception as e:
-            out[icao]["status"] = "OFFLINE"
-            out[icao]["note"] = "Feed EAD non disp. (usa Override)"
-            print(f"[SNOWTAM_ERR] {icao}: AUTOROUTER: {type(e).__name__}: {str(e)[:140]}", flush=True)
-
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        futs = [pool.submit(_query_one, i) for i in icaos]
-        for fut in as_completed(futs, timeout=16):
-            try:
-                fut.result()
-            except Exception as e:
-                print(f"[SNOWTAM_ERR] Thread timeout/err: {e}", flush=True)
-
-    return out

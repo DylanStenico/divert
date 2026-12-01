@@ -1,9 +1,13 @@
 import os
+import re
 import sys
+import hmac
 import math
 import time
 import queue
 import json
+import logging
+from logging.handlers import RotatingFileHandler
 import threading
 import datetime
 from typing import Dict, List, Any, Optional, Tuple
@@ -12,7 +16,7 @@ from flask import Flask, render_template, request, jsonify, Response, stream_wit
 
 
 def resource_path(relative_path: str) -> str:
-    base_path = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    base_path = getattr(sys, "_MEIPASS", os.path.abspath("."))
     return os.path.join(base_path, relative_path)
 
 
@@ -48,11 +52,95 @@ def _resolve_excel_path() -> str:
 
 
 def log_verbose(tag: str, msg: str) -> None:
-    ts = datetime.datetime.now().strftime("%H:%M:%S")
+    ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ")
     print(f"[{ts}] [{tag}] {msg}", flush=True)
 
+
+# ==============================================================================
+# AUDIT LOG FILE (chi modifica qualunque cosa, da quale IP e quando)
+# ==============================================================================
+AUDIT_LOG_PATH = os.environ.get("AUDIT_LOG_PATH", "audit.log").strip() or "audit.log"
+AUDIT_LOCK = threading.Lock()
+_audit_logger = logging.getLogger("divert.audit")
+_audit_logger.setLevel(logging.INFO)
+_audit_logger.propagate = False
+if not _audit_logger.handlers:
+    _fh = RotatingFileHandler(AUDIT_LOG_PATH, maxBytes=2 * 1024 * 1024, backupCount=3, encoding="utf-8")
+    _fh.setFormatter(logging.Formatter("%(message)s"))
+    _audit_logger.addHandler(_fh)
+
+
+def get_client_ip() -> str:
+    """Estrae l'IP reale del client anche dietro reverse proxy (es. Render.com)."""
+    try:
+        xff = request.headers.get("X-Forwarded-For", "").strip()
+        if xff:
+            first_ip = xff.split(",")[0].strip()
+            if first_ip:
+                return first_ip[:64]
+        xri = request.headers.get("X-Real-IP", "").strip()
+        if xri:
+            return xri[:64]
+        return (request.remote_addr or "unknown")[:64]
+    except RuntimeError:
+        return "server-internal"
+
+
+def get_client_ua() -> str:
+    try:
+        ua = request.headers.get("User-Agent", "unknown").strip()
+        ua = re.sub(r"[\r\n|]+", " ", ua)
+        return ua[:120]
+    except RuntimeError:
+        return "server-internal"
+
+
+def audit_event(action: str, details: str = "") -> None:
+    ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ")
+    ip = get_client_ip()
+    ua = get_client_ua()
+    line = f"{ts} | IP={ip} | ACTION={action}"
+    if details:
+        line += f" | {details}"
+    line += f" | UA={ua}"
+    with AUDIT_LOCK:
+        _audit_logger.info(line)
+    print(f"[AUDIT] {line}", flush=True)
+
+
+# ==============================================================================
+# SECURITY & RATE LIMIT CONFIG (OPERATIONAL_PIN letto da Environment Variable)
+# ==============================================================================
+MAX_SSE_CLIENTS = 8
+FORCE_REFRESH_COOLDOWN_SEC = 30
+FORCE_REFRESH_LOCK = threading.Lock()
+LAST_FORCE_REFRESH_MONO: float = 0.0
+_ICAO_RE = re.compile(r"^[A-Z0-9]{4}$")
+
+
+def get_configured_pin() -> str:
+    return os.environ.get("OPERATIONAL_PIN", "").strip()
+
+
+def verify_operational_pin(provided_pin: str, action_ctx: str) -> Tuple[bool, int, str]:
+    expected_pin = get_configured_pin()
+    if not expected_pin:
+        audit_event("AUTH_NOT_CONFIGURED", f"CTX={action_ctx}")
+        return False, 503, "PIN operativo non configurato sul server (impostare OPERATIONAL_PIN)."
+    if not provided_pin or not hmac.compare_digest(provided_pin, expected_pin):
+        audit_event("AUTH_FAILED", f"CTX={action_ctx}")
+        return False, 401, "PIN operativo non valido."
+    return True, 200, "OK"
+
+
 EXCEL_PATH = _resolve_excel_path()
-log_verbose('INIT', f'Excel selezionato: {os.path.abspath(EXCEL_PATH)} (esiste={os.path.exists(EXCEL_PATH)})')
+log_verbose("INIT", f"Excel selezionato: {os.path.basename(EXCEL_PATH)} (esiste={os.path.exists(EXCEL_PATH)})")
+log_verbose("INIT", f"Audit log attivo su: {os.path.abspath(AUDIT_LOG_PATH)}")
+if get_configured_pin():
+    log_verbose("INIT", "OPERATIONAL_PIN: configurato correttamente da variabile d'ambiente.")
+else:
+    log_verbose("INIT_WARN", "OPERATIONAL_PIN NON configurato! Le modifiche (ALS OUT / ATC) saranno bloccate finché non imposti OPERATIONAL_PIN.")
+audit_event("SERVER_START", f"EXCEL={os.path.basename(EXCEL_PATH)} PIN_SET={bool(get_configured_pin())}")
 HORIZON_HOURS = 24
 DEFAULT_MAX_XWIND_KT = 25.0
 MAX_TOTAL_WIND_DAY_KT = 35.0
@@ -153,7 +241,6 @@ CACHE = LiveDataCache()
 STATE_LOCK = threading.Lock()
 SHARED_ALS_BY_AIRPORT: Dict[str, bool] = {}
 SHARED_DISABLED_PROCS: Dict[str, set] = {}
-SHARED_OVERRIDES: Dict[str, Dict[str, str]] = {}
 STATE_VERSION: int = 1
 
 SSE_LOCK = threading.Lock()
@@ -184,13 +271,12 @@ def broadcast_state_change() -> int:
     return ver
 
 
-def get_shared_state_snapshot() -> Tuple[Dict[str, bool], Dict[str, set], Dict[str, Dict[str, str]], int]:
+def get_shared_state_snapshot() -> Tuple[Dict[str, bool], Dict[str, set], int]:
     with STATE_LOCK:
         als_copy = dict(SHARED_ALS_BY_AIRPORT)
         dis_copy = {k: set(v) for k, v in SHARED_DISABLED_PROCS.items()}
-        ovr_copy = {k: dict(v) for k, v in SHARED_OVERRIDES.items()}
         ver = STATE_VERSION
-    return als_copy, dis_copy, ovr_copy, ver
+    return als_copy, dis_copy, ver
 
 
 _bg_started = False
@@ -836,7 +922,7 @@ def build_full_assessment(force_download: bool = False) -> Dict[str, Any]:
     live_wx = snap["live_wx"]
     live_snowtams = snap["live_snowtams"]
 
-    als_by_airport, disabled_procs_map, manual_overrides, state_version = get_shared_state_snapshot()
+    als_by_airport, disabled_procs_map, state_version = get_shared_state_snapshot()
 
     evaluated_airports = []
 
@@ -844,11 +930,9 @@ def build_full_assessment(force_download: bool = False) -> Dict[str, Any]:
         icao = apt["icao"]
         is_pri_zero = apt["priority"] == 0
         als_out = bool(als_by_airport.get(icao, False))
-        ovr = manual_overrides.get(icao, {})
 
-        raw_metar = ovr.get("metar").strip() if ovr.get("metar") and ovr.get("metar").strip() else live_wx[icao]["metar"]
-        raw_taf = ovr.get("taf").strip() if ovr.get("taf") and ovr.get("taf").strip() else live_wx[icao]["taf"]
-        manual_snowtam_txt = ovr.get("snowtam", "").strip()
+        raw_metar = live_wx[icao]["metar"]
+        raw_taf = live_wx[icao]["taf"]
 
         metar_data = parse_metar_raw(raw_metar, now_utc)
         parsed_taf_full = parse_taf_raw(raw_taf, now_utc)
@@ -861,8 +945,6 @@ def build_full_assessment(force_download: bool = False) -> Dict[str, Any]:
                 taf_data = None
 
         snowtam_raw_list = list(live_snowtams[icao]["raw_snowtams"])
-        if manual_snowtam_txt:
-            snowtam_raw_list.append(manual_snowtam_txt)
 
         snowtam_alerts = []
         for s_txt in snowtam_raw_list:
@@ -871,7 +953,7 @@ def build_full_assessment(force_download: bool = False) -> Dict[str, Any]:
         snow_feed_status = live_snowtams[icao]["status"]
         if snowtam_alerts:
             snowtam_ui_state = "CRITICO"
-        elif manual_snowtam_txt or snow_feed_status == "OK":
+        elif snow_feed_status == "OK":
             snowtam_ui_state = "OK"
         else:
             snowtam_ui_state = "N.D."
@@ -1119,7 +1201,7 @@ def build_full_assessment(force_download: bool = False) -> Dict[str, Any]:
             "als_out": als_out,
             "metar": metar_data,
             "taf": parsed_taf_full,
-            "fetch_source": "MANUAL OVERRIDE" if (ovr.get("metar") or ovr.get("taf")) else live_wx[icao]["source"],
+            "fetch_source": live_wx[icao]["source"],
             "fetch_error": live_wx[icao]["error"],
             "snowtam_ui_state": snowtam_ui_state,
             "snowtam_note": live_snowtams[icao]["note"],
@@ -1132,9 +1214,6 @@ def build_full_assessment(force_download: bool = False) -> Dict[str, Any]:
             "cur_vis_str": cur_vis_str,
             "apt_slots": apt_slots,
             "procedures": proc_results,
-            "raw_metar_input": ovr.get("metar", ""),
-            "raw_taf_input": ovr.get("taf", ""),
-            "raw_snowtam_input": ovr.get("snowtam", ""),
             "disabled_procs": sorted(list(disabled_set)),
         })
 
@@ -1182,14 +1261,24 @@ def build_full_assessment(force_download: bool = False) -> Dict[str, Any]:
         "pri_zero_not_ok": pri_zero_not_ok,
         "pri0_sma15_req": pri0_sma15_req,
         "state_version": state_version,
-        "excel_path": os.path.abspath(EXCEL_PATH),
         "airports": evaluated_airports,
     }
 
 
+@app.after_request
+def add_security_headers(response):
+    """Hardening HTTP headers per protezione clickjacking, MIME sniffing e referrer leak."""
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+    if request.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    return response
+
+
 @app.route("/")
 def index():
-    log_verbose("HTTP", "GET / -> rendering index.html")
     return render_template("index.html")
 
 
@@ -1200,13 +1289,19 @@ def favicon():
 
 @app.route("/api/events")
 def api_events():
-    """Server-Sent Events endpoint for instant real-time sync across all connected PCs."""
-    def event_stream():
+    """Server-Sent Events endpoint (max 8 client contemporanei)."""
+    with SSE_LOCK:
+        if len(SSE_SUBSCRIBERS) >= MAX_SSE_CLIENTS:
+            audit_event("SSE_REJECTED", f"ACTIVE={len(SSE_SUBSCRIBERS)}/{MAX_SSE_CLIENTS}")
+            return jsonify({"error": f"Limite massimo di {MAX_SSE_CLIENTS} client contemporanei raggiunto."}), 429
         q: queue.Queue = queue.Queue(maxsize=20)
-        with SSE_LOCK:
-            SSE_SUBSCRIBERS.append(q)
+        SSE_SUBSCRIBERS.append(q)
+        active_now = len(SSE_SUBSCRIBERS)
+
+    log_verbose("SSE", f"Client connesso ({active_now}/{MAX_SSE_CLIENTS}) da IP={get_client_ip()}")
+
+    def event_stream():
         try:
-            # Send initial version immediately
             with STATE_LOCK:
                 init_ver = STATE_VERSION
             yield f"data: {json.dumps({'version': init_ver})}\n\n"
@@ -1220,6 +1315,8 @@ def api_events():
             with SSE_LOCK:
                 if q in SSE_SUBSCRIBERS:
                     SSE_SUBSCRIBERS.remove(q)
+                rem_now = len(SSE_SUBSCRIBERS)
+            log_verbose("SSE", f"Client disconnesso ({rem_now}/{MAX_SSE_CLIENTS})")
 
     return Response(
         stream_with_context(event_stream()),
@@ -1234,32 +1331,56 @@ def api_events():
 
 @app.route("/api/status", methods=["GET", "POST"])
 def api_status():
+    global LAST_FORCE_REFRESH_MONO
     if request.method == "POST":
         payload = request.get_json(silent=True) or {}
         force_download = bool(payload.get("force_download", False))
     else:
         force_download = request.args.get("force_download", "false").lower() == "true"
 
+    if force_download:
+        with FORCE_REFRESH_LOCK:
+            now_mono = time.monotonic()
+            elapsed = now_mono - LAST_FORCE_REFRESH_MONO
+            if LAST_FORCE_REFRESH_MONO > 0 and elapsed < FORCE_REFRESH_COOLDOWN_SEC:
+                rem = int(math.ceil(FORCE_REFRESH_COOLDOWN_SEC - elapsed))
+                audit_event("UPDATE_NOW_RATE_LIMITED", f"RETRY_AFTER={rem}s")
+                return jsonify({
+                    "error": f"Update NOW già eseguito di recente: attendi {rem}s.",
+                    "retry_after_sec": rem,
+                }), 429
+            LAST_FORCE_REFRESH_MONO = now_mono
+        audit_event("UPDATE_NOW", "Download manuale forzato dall'utente")
+
     try:
         data = build_full_assessment(force_download=force_download)
         if force_download:
             broadcast_state_change()
-        log_verbose("API", f"/api/status OK -> aeroporti={len(data['airports'])}, RECOMMENDED_ALT='{data['best_alternate_now']}', ver={data['state_version']}")
         return jsonify(data)
     except Exception as e:
         import traceback
         log_verbose("API_ERROR", f"Errore in /api/status: {e}\n{traceback.format_exc()}")
-        return jsonify({"error": str(e), "airports": []}), 500
+        return jsonify({"error": "Errore interno elaborazione dati", "airports": []}), 500
 
 
 @app.route("/api/toggle_als", methods=["POST"])
 def api_toggle_als():
     payload = request.get_json(silent=True) or {}
     icao = str(payload.get("icao", "")).strip().upper()
-    if icao:
-        with STATE_LOCK:
-            SHARED_ALS_BY_AIRPORT[icao] = not SHARED_ALS_BY_AIRPORT.get(icao, False)
-        broadcast_state_change()
+    pin = str(payload.get("pin") or request.headers.get("X-Operational-Pin") or "").strip()
+
+    if not _ICAO_RE.match(icao):
+        return jsonify({"error": "Codice ICAO non valido."}), 400
+
+    ok, status_code, msg = verify_operational_pin(pin, f"TOGGLE_ALS:{icao}")
+    if not ok:
+        return jsonify({"error": msg, "auth_required": True}), status_code
+
+    with STATE_LOCK:
+        new_val = not SHARED_ALS_BY_AIRPORT.get(icao, False)
+        SHARED_ALS_BY_AIRPORT[icao] = new_val
+    audit_event("ALS_OUT_TOGGLE", f"ICAO={icao} | ALS_OUT={'ON' if new_val else 'OFF'}")
+    broadcast_state_change()
     return jsonify(build_full_assessment(force_download=False))
 
 
@@ -1268,44 +1389,27 @@ def api_toggle_proc():
     payload = request.get_json(silent=True) or {}
     icao = str(payload.get("icao", "")).strip().upper()
     proc_key = str(payload.get("proc_key", "")).strip()
-    if icao and proc_key:
-        with STATE_LOCK:
-            s = SHARED_DISABLED_PROCS.setdefault(icao, set())
-            if proc_key in s:
-                s.remove(proc_key)
-                if not s:
-                    SHARED_DISABLED_PROCS.pop(icao, None)
-            else:
-                s.add(proc_key)
-        broadcast_state_change()
-    return jsonify(build_full_assessment(force_download=False))
+    pin = str(payload.get("pin") or request.headers.get("X-Operational-Pin") or "").strip()
 
+    if not _ICAO_RE.match(icao) or not proc_key or len(proc_key) > 64 or "|" not in proc_key:
+        return jsonify({"error": "Parametri procedura non validi."}), 400
 
-@app.route("/api/set_override", methods=["POST"])
-def api_set_override():
-    payload = request.get_json(silent=True) or {}
-    icao = str(payload.get("icao", "")).strip().upper()
-    if icao:
-        metar = str(payload.get("metar", "")).strip()
-        taf = str(payload.get("taf", "")).strip()
-        snowtam = str(payload.get("snowtam", "")).strip()
-        with STATE_LOCK:
-            if metar or taf or snowtam:
-                SHARED_OVERRIDES[icao] = {"metar": metar, "taf": taf, "snowtam": snowtam}
-            else:
-                SHARED_OVERRIDES.pop(icao, None)
-        broadcast_state_change()
-    return jsonify(build_full_assessment(force_download=False))
+    ok, status_code, msg = verify_operational_pin(pin, f"TOGGLE_PROC:{icao}:{proc_key}")
+    if not ok:
+        return jsonify({"error": msg, "auth_required": True}), status_code
 
-
-@app.route("/api/clear_override", methods=["POST"])
-def api_clear_override():
-    payload = request.get_json(silent=True) or {}
-    icao = str(payload.get("icao", "")).strip().upper()
-    if icao:
-        with STATE_LOCK:
-            SHARED_OVERRIDES.pop(icao, None)
-        broadcast_state_change()
+    with STATE_LOCK:
+        s = SHARED_DISABLED_PROCS.setdefault(icao, set())
+        if proc_key in s:
+            s.remove(proc_key)
+            new_state = "ENABLED"
+            if not s:
+                SHARED_DISABLED_PROCS.pop(icao, None)
+        else:
+            s.add(proc_key)
+            new_state = "DISABLED_ATC"
+    audit_event("PROC_ATC_TOGGLE", f"ICAO={icao} | PROC={proc_key} | STATE={new_state}")
+    broadcast_state_change()
     return jsonify(build_full_assessment(force_download=False))
 
 
