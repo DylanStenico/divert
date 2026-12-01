@@ -240,7 +240,15 @@
     }
     table.resume-table tr.apt-row.selected {
       background: rgba(56, 189, 248, 0.16);
-      outline: 1px solid var(--accent);
+    }
+    table.resume-table tr.apt-row.selected td {
+      box-shadow: inset 0 1.5px 0 0 var(--accent), inset 0 -1.5px 0 0 var(--accent);
+    }
+    table.resume-table tr.apt-row.selected td:first-child {
+      box-shadow: inset 2px 0 0 0 var(--accent), inset 0 1.5px 0 0 var(--accent), inset 0 -1.5px 0 0 var(--accent);
+    }
+    table.resume-table tr.apt-row.selected td:last-child {
+      box-shadow: inset -2px 0 0 0 var(--accent), inset 0 1.5px 0 0 var(--accent), inset 0 -1.5px 0 0 var(--accent);
     }
 
     table.resume-table tr.apt-row.pri0-row {
@@ -851,8 +859,14 @@
         border-left: none;
       }
       table.resume-table tr.apt-row.selected {
-        outline: 2px solid var(--accent);
+        outline: none;
+        border: 2px solid var(--accent);
         background: rgba(56, 189, 248, 0.18);
+      }
+      table.resume-table tr.apt-row.selected td,
+      table.resume-table tr.apt-row.selected td:first-child,
+      table.resume-table tr.apt-row.selected td:last-child {
+        box-shadow: none;
       }
       table.resume-table tr.apt-row td {
         display: block;
@@ -1197,7 +1211,7 @@
   <div class="modal-backdrop" id="pinModal" onclick="if(event.target===this) closePinModal()">
     <div class="modal-card">
       <h3>🔒 PIN Operativo Richiesto</h3>
-      <p>Inserisci il PIN condiviso per modificare lo stato operativo (ALS OUT / Procedure ATC). L'operazione verrà registrata nel log di audit.</p>
+      <p>Inserisci il PIN condiviso per modificare lo stato operativo (ALS OUT / Procedure ATC). Il PIN si ribloccherà automaticamente dopo 1 minuto e ogni modifica viene registrata nel log di audit.</p>
       <input type="password" id="pinInput" class="modal-input" placeholder="••••" autocomplete="off" onkeydown="if(event.key==='Enter') submitPinModal(); if(event.key==='Escape') closePinModal();" />
       <div class="modal-err" id="pinErrorMsg"></div>
       <div class="modal-actions">
@@ -1214,24 +1228,54 @@
     let nextRefreshSec = 300;
     let updateCooldownSec = 0;
     let pendingProtectedAction = null;
+    let isFetchingStatus = false;
     let sseFallbackTimer = null;
+    let sseErrorCount = 0;
 
+    const CLIENT_TAB_ID = "tab_" + Math.random().toString(36).slice(2, 10) + "_" + Date.now().toString(36);
     const PIN_STORAGE_KEY = "divert_operational_pin";
+    const PIN_EXPIRES_KEY = "divert_operational_pin_expires";
+    const PIN_TTL_MS = 60 * 1000; // Auto-lock dopo 1 minuto
+
+    function getPinRemainingSec() {
+      try {
+        const pin = sessionStorage.getItem(PIN_STORAGE_KEY) || "";
+        const exp = Number(sessionStorage.getItem(PIN_EXPIRES_KEY) || "0");
+        if (!pin || !exp) return 0;
+        const remMs = exp - Date.now();
+        if (remMs <= 0) {
+          sessionStorage.removeItem(PIN_STORAGE_KEY);
+          sessionStorage.removeItem(PIN_EXPIRES_KEY);
+          return 0;
+        }
+        return Math.ceil(remMs / 1000);
+      } catch (e) {
+        return 0;
+      }
+    }
 
     function getSavedPin() {
       try {
+        if (getPinRemainingSec() <= 0) {
+          return "";
+        }
         return sessionStorage.getItem(PIN_STORAGE_KEY) || "";
       } catch (e) {
         return "";
       }
     }
 
-    function setSavedPin(pin) {
+    function setSavedPin(pin, resetTimer = true) {
       try {
         if (pin) {
+          const existingExp = Number(sessionStorage.getItem(PIN_EXPIRES_KEY) || "0");
           sessionStorage.setItem(PIN_STORAGE_KEY, pin);
+          if (resetTimer || !existingExp || existingExp <= Date.now()) {
+            sessionStorage.setItem(PIN_EXPIRES_KEY, String(Date.now() + PIN_TTL_MS));
+          }
         } else {
           sessionStorage.removeItem(PIN_STORAGE_KEY);
+          sessionStorage.removeItem(PIN_EXPIRES_KEY);
         }
       } catch (e) {}
       updatePinBadgeUI();
@@ -1240,10 +1284,11 @@
     function updatePinBadgeUI() {
       const btn = document.getElementById("pinStatusBtn");
       if (!btn) return;
-      if (getSavedPin()) {
+      const remSec = getPinRemainingSec();
+      if (remSec > 0) {
         btn.className = "pin-status-btn unlocked";
-        btn.textContent = "🔓 PIN OK";
-        btn.title = "Sessione sbloccata (clicca per bloccare)";
+        btn.textContent = `🔓 PIN (${remSec}s)`;
+        btn.title = `Sessione sbloccata (blocco automatico tra ${remSec}s — clicca per bloccare subito)`;
       } else {
         btn.className = "pin-status-btn";
         btn.textContent = "🔒 PIN";
@@ -1296,9 +1341,9 @@
       }
       const actionToRun = pendingProtectedAction;
       if (!actionToRun) {
-        setSavedPin(pinVal);
+        setSavedPin(pinVal, true);
         closePinModal();
-        showToast("PIN salvato per questa sessione.");
+        showToast("PIN salvato (blocco automatico tra 60s).");
         return;
       }
       await postProtectedAction(actionToRun.url, actionToRun.bodyObj, pinVal, true);
@@ -1341,7 +1386,7 @@
           }
           return;
         }
-        setSavedPin(pin);
+        setSavedPin(pin, fromModal);
         if (fromModal) closePinModal();
         applyServerData(data);
         showToast("Stato operativo aggiornato.");
@@ -1368,11 +1413,12 @@
       postProtectedAction("/api/toggle_als", { icao: icao });
     }
 
-    // Real-time Server-Sent Events (SSE) listener (max 8 concurrent clients on server)
+    // Real-time Server-Sent Events (SSE) listener con cid univoco per scheda (evita slot fantasma su Render)
     function initRealtimeSync() {
       if (!window.EventSource) return;
-      const evtSource = new EventSource("/api/events");
+      const evtSource = new EventSource("/api/events?cid=" + encodeURIComponent(CLIENT_TAB_ID));
       evtSource.onopen = () => {
+        sseErrorCount = 0;
         const noteEl = document.getElementById("sseStatusNote");
         if (noteEl) noteEl.textContent = "";
         if (sseFallbackTimer) {
@@ -1383,19 +1429,24 @@
       evtSource.onmessage = (event) => {
         try {
           const msg = JSON.parse(event.data);
-          if (typeof msg.version === "number" && msg.version !== currentStateVersion) {
+          // Ignora il primo messaggio finché il caricamento iniziale non ha impostato currentStateVersion
+          if (currentStateVersion > 0 && typeof msg.version === "number" && msg.version !== currentStateVersion) {
             fetchAssessment(false);
           }
         } catch (e) {}
       };
       evtSource.onerror = () => {
         evtSource.close();
-        const noteEl = document.getElementById("sseStatusNote");
-        if (noteEl) noteEl.textContent = " • Sync: 30s";
-        if (!sseFallbackTimer) {
-          sseFallbackTimer = setInterval(() => fetchAssessment(false), 30000);
+        sseErrorCount += 1;
+        const retryDelayMs = sseErrorCount <= 2 ? 3000 : 15000;
+        if (sseErrorCount >= 3) {
+          const noteEl = document.getElementById("sseStatusNote");
+          if (noteEl) noteEl.textContent = " • Sync: 30s";
+          if (!sseFallbackTimer) {
+            sseFallbackTimer = setInterval(() => fetchAssessment(false), 30000);
+          }
         }
-        setTimeout(initRealtimeSync, 20000);
+        setTimeout(initRealtimeSync, retryDelayMs);
       };
     }
 
@@ -1528,6 +1579,9 @@
     }
 
     async function fetchAssessment(forceDownload = false) {
+      if (isFetchingStatus && !forceDownload) {
+        return;
+      }
       if (forceDownload) {
         if (updateCooldownSec > 0) {
           showToast(`Attendi ${updateCooldownSec}s prima di un nuovo Update NOW.`, "warn");
@@ -1535,6 +1589,7 @@
         }
         document.getElementById("lastFetchTime").textContent = "Updating...";
       }
+      isFetchingStatus = true;
       try {
         const res = await fetch("/api/status", {
           method: "POST",
@@ -1561,6 +1616,9 @@
         applyServerData(data);
       } catch (err) {
         document.getElementById("lastFetchTime").textContent = "Errore: " + err;
+        nextRefreshSec = Math.max(nextRefreshSec, 15);
+      } finally {
+        isFetchingStatus = false;
       }
     }
 
@@ -1571,7 +1629,19 @@
       return `${m}:${String(rem).padStart(2, "0")}`;
     }
 
+    let wasPinUnlocked = false;
     setInterval(() => {
+      // Gestione auto-lock PIN dopo 1 minuto
+      const pinRem = getPinRemainingSec();
+      if (pinRem > 0) {
+        wasPinUnlocked = true;
+        updatePinBadgeUI();
+      } else if (wasPinUnlocked) {
+        wasPinUnlocked = false;
+        updatePinBadgeUI();
+        showToast("🔒 PIN bloccato automaticamente (timeout 1 min).", "warn");
+      }
+
       if (updateCooldownSec > 0) {
         updateCooldownSec -= 1;
         updateNowButtonUI();
@@ -1579,7 +1649,10 @@
       if (nextRefreshSec > 0) {
         nextRefreshSec -= 1;
         document.getElementById("nextRefreshCd").textContent = formatCountdown(nextRefreshSec);
-      } else {
+      } else if (!isFetchingStatus) {
+        // Evita tempeste di richieste ogni secondo mentre il server sta scaricando
+        nextRefreshSec = 10;
+        document.getElementById("nextRefreshCd").textContent = "...";
         fetchAssessment(false);
       }
     }, 1000);
@@ -1618,7 +1691,7 @@
       }
 
       document.getElementById("lastFetchTime").textContent = data.last_internet_fetch_utc || data.generated_at_utc;
-      nextRefreshSec = data.next_refresh_in_sec ?? 300;
+      nextRefreshSec = Math.max(6, Number(data.next_refresh_in_sec ?? 300));
       document.getElementById("nextRefreshCd").textContent = formatCountdown(nextRefreshSec);
 
       const badge = document.getElementById("bestAltBadge");
