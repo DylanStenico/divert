@@ -152,6 +152,7 @@ MAX_TAILWIND_KT = 20.0
 REFRESH_INTERVAL_SEC = 300  # 5 minuti
 MAX_DATA_AGE_SEC = 390      # 6m 30s (5m + 90s margine: oltre questo limite i dati sono considerati SCADUTI)
 RETRY_ON_FAILURE_SEC = 30   # Ritenta ogni 30s se il feed meteo upstream fallisce
+FETCH_LOCK_TIMEOUT_SEC = 45 # Timeout di sicurezza per sbloccare fetch_in_progress in caso di socket bloccato
 SERVER_BOOT_ID = uuid.uuid4().hex[:10]
 
 
@@ -169,18 +170,31 @@ class LiveDataCache:
         self.live_wx: Dict[str, Dict[str, Optional[str]]] = {}
         self.live_snowtams: Dict[str, Dict[str, Any]] = {}
         self.fetch_in_progress: bool = False
+        self.fetch_started_mono: float = 0.0
+
+    def reset_after_fork(self) -> None:
+        self._lock = threading.Lock()
+        self.fetch_in_progress = False
+        self.fetch_started_mono = 0.0
+        self.last_attempt_mono = 0.0
 
     def refresh_now(self, icaos: List[str], force: bool = False) -> bool:
         with self._lock:
             now_mono = time.monotonic()
             if self.fetch_in_progress:
-                return False
+                if self.fetch_started_mono > 0 and (now_mono - self.fetch_started_mono) > FETCH_LOCK_TIMEOUT_SEC:
+                    log_verbose("FETCH_WARN", "fetch_in_progress bloccato oltre 45s -> reset automatico.")
+                    self.fetch_in_progress = False
+                    self.fetch_started_mono = 0.0
+                else:
+                    return False
             if not force:
                 if self.last_fetch_utc is not None and (now_mono - self.last_fetch_mono) < REFRESH_INTERVAL_SEC:
                     return False
                 if self.last_attempt_mono > 0 and (now_mono - self.last_attempt_mono) < RETRY_ON_FAILURE_SEC:
                     return False
             self.fetch_in_progress = True
+            self.fetch_started_mono = now_mono
             self.last_attempt_mono = now_mono
 
         log_verbose("FETCH", f"Avvio download METAR/TAF/SNOWTAM per {len(icaos)} aeroporti: {icaos}")
@@ -234,6 +248,7 @@ class LiveDataCache:
         finally:
             with self._lock:
                 self.fetch_in_progress = False
+                self.fetch_started_mono = 0.0
 
     def is_expired(self) -> bool:
         with self._lock:
@@ -252,6 +267,9 @@ class LiveDataCache:
         with self._lock:
             last_dt = self.last_fetch_utc
             age_sec = int(time.monotonic() - self.last_fetch_mono) if last_dt else None
+            if self.fetch_in_progress and self.fetch_started_mono > 0 and (time.monotonic() - self.fetch_started_mono) > FETCH_LOCK_TIMEOUT_SEC:
+                self.fetch_in_progress = False
+                self.fetch_started_mono = 0.0
             in_prog = self.fetch_in_progress
             last_err = self.last_fetch_error
             failures = self.consecutive_fetch_failures
@@ -369,6 +387,7 @@ def get_shared_state_snapshot() -> Tuple[Dict[str, bool], Dict[str, set], int]:
 
 
 _bg_thread: Optional[threading.Thread] = None
+_bg_pid: Optional[int] = None
 _bg_lock = threading.Lock()
 
 
@@ -387,12 +406,33 @@ def _background_poller() -> None:
 
 
 def ensure_background_poller() -> None:
-    global _bg_thread
+    global _bg_thread, _bg_pid
+    cur_pid = os.getpid()
     with _bg_lock:
-        if _bg_thread is None or not _bg_thread.is_alive():
-            _bg_thread = threading.Thread(target=_background_poller, daemon=True, name="wx-5min-poller")
+        if _bg_thread is None or _bg_pid != cur_pid or not _bg_thread.is_alive():
+            _bg_pid = cur_pid
+            _bg_thread = threading.Thread(target=_background_poller, daemon=True, name=f"wx-5min-poller-{cur_pid}")
             _bg_thread.start()
-            log_verbose("POLLER", "Thread aggiornamento automatico 5m avviato.")
+            log_verbose("POLLER", f"Thread aggiornamento automatico 5m avviato (pid={cur_pid}).")
+
+
+def _reset_state_after_fork() -> None:
+    """Garantisce stato pulito e nessun lock/flag bloccato dopo il fork() di Gunicorn."""
+    global _bg_thread, _bg_pid, _bg_lock, STATE_LOCK, SSE_LOCK, ASSESSMENT_CACHE_LOCK, FORCE_REFRESH_LOCK, EXCEL_CACHE_LOCK, AUDIT_LOCK
+    _bg_thread = None
+    _bg_pid = None
+    _bg_lock = threading.Lock()
+    STATE_LOCK = threading.Lock()
+    SSE_LOCK = threading.Lock()
+    ASSESSMENT_CACHE_LOCK = threading.Lock()
+    FORCE_REFRESH_LOCK = threading.Lock()
+    EXCEL_CACHE_LOCK = threading.Lock()
+    AUDIT_LOCK = threading.Lock()
+    CACHE.reset_after_fork()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_state_after_fork)
 
 
 def _parse_int_opt(val: Any) -> Optional[int]:
@@ -1523,6 +1563,7 @@ def add_security_headers_and_gzip(response):
 
 @app.route("/")
 def index():
+    ensure_background_poller()
     return render_template("index.html")
 
 
@@ -1708,10 +1749,6 @@ def api_toggle_proc():
     audit_event("PROC_ATC_TOGGLE", f"ICAO={icao} | PROC={proc_key} | STATE={new_state}")
     broadcast_state_change()
     return jsonify(build_full_assessment(force_download=False))
-
-
-if os.environ.get("DIVERT_NO_AUTOBG") != "1":
-    ensure_background_poller()
 
 
 if __name__ == "__main__":
