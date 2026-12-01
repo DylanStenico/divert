@@ -2105,7 +2105,7 @@
       const rows = [
         ["Ceiling", obj.ceil],
         ["Visibilità / RVR", obj.vis],
-        ["Vento Totale", obj.wind],
+        ["Vento Totale (OP)", obj.wind],
         ["Vento Allineato (HW/TW)", obj.hwtw],
         ["Vento al Traverso (XW)", obj.xw],
       ];
@@ -2574,14 +2574,18 @@
         let visOraParts = [];
         if (cur) {
           if (cur.metar_eval) {
-            const cVal = cur.metar_eval.ceil_ft >= 99999 ? "CAVOK/NSC" : `${cur.metar_eval.ceil_ft} ft`;
+            const mc = cur.metar_eval.ceil_ft;
+            const cVal = (typeof mc !== "number") ? "N.D." : (mc >= 99999 ? "CAVOK/NSC" : `${mc} ft`);
+            const mv = cur.metar_eval.avail_vis_or_rvr;
             ceilOraParts.push(`METAR: ${cVal}`);
-            visOraParts.push(`METAR: ${cur.metar_eval.vis_metric_kind} ${cur.metar_eval.avail_vis_or_rvr} m`);
+            visOraParts.push(typeof mv === "number" ? `METAR: ${cur.metar_eval.vis_metric_kind} ${mv} m` : "METAR: N.D.");
           }
           if (cur.taf_eval) {
-            const cValT = cur.taf_eval.ceil_ft >= 99999 ? "CAVOK/NSC" : `${cur.taf_eval.ceil_ft} ft`;
+            const tc = cur.taf_eval.ceil_ft;
+            const cValT = (typeof tc !== "number") ? "N.D." : (tc >= 99999 ? "CAVOK/NSC" : `${tc} ft`);
+            const tv = cur.taf_eval.avail_vis_or_rvr;
             ceilOraParts.push(`TAF: ${cValT}`);
-            visOraParts.push(`TAF: ${cur.taf_eval.vis_metric_kind} ${cur.taf_eval.avail_vis_or_rvr} m`);
+            visOraParts.push(typeof tv === "number" ? `TAF: ${cur.taf_eval.vis_metric_kind} ${tv} m` : "TAF: N.D.");
           }
         }
         const ceilOraHtml = ceilOraParts.length ? ceilOraParts.join("<br>") : "N.A.";
@@ -2610,15 +2614,25 @@
               const minV = vEvs.reduce((a, b) => a.avail_vis_or_rvr <= b.avail_vis_or_rvr ? a : b);
               visVal = `${minV.vis_metric_kind} ${minV.avail_vis_or_rvr} m`;
             }
-            const maxW = evs.reduce((a, b) => (a.total_wind_kt ?? -1) >= (b.total_wind_kt ?? -1) ? a : b);
-            if (maxW.total_wind_kt !== null && maxW.total_wind_kt !== undefined) {
-              windVal = `${Math.round(maxW.total_wind_kt)} kt`;
+            const wEvs = evs.filter(e => typeof e.total_wind_kt === "number");
+            if (wEvs.length) {
+              const maxOp = Math.max(...wEvs.map(e => e.total_wind_kt));
+              windVal = `${Number(maxOp.toFixed(1))} kt`;
             }
-            if (maxW.rwy_wind_str) {
-              hwtwVal = maxW.rwy_wind_str.replace("HW/TW: ", "");
+            const hwEvs = evs.filter(e => e.rwy_wind_str && e.rwy_wind_str !== "HW/TW: N/D");
+            if (hwEvs.length) {
+              const bestHw = hwEvs.reduce((a, b) => {
+                const va = parseFloat(a.rwy_wind_str.replace(/[^0-9.]/g, "")) || 0;
+                const vb = parseFloat(b.rwy_wind_str.replace(/[^0-9.]/g, "")) || 0;
+                return va >= vb ? a : b;
+              });
+              hwtwVal = bestHw.rwy_wind_str.replace("HW/TW: ", "");
             }
-            if (maxW.wind_comp && maxW.wind_comp.crosswind_gust_kt !== null && maxW.wind_comp.crosswind_gust_kt !== undefined) {
-              xwVal = `${maxW.wind_comp.crosswind_gust_kt} kt`;
+            const xwNums = evs
+              .map(e => e.wind_comp && e.wind_comp.crosswind_gust_kt)
+              .filter(v => typeof v === "number");
+            if (xwNums.length) {
+              xwVal = `${Math.max(...xwNums)} kt`;
             }
           }
 
