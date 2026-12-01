@@ -1685,7 +1685,9 @@
       }
 
       if (isIntegrityLocked) {
-        unlockUiIntegrity(true);
+        if (payload && payload.data_fresh === true && payload.integrity_status !== "INITIALIZING") {
+          unlockUiIntegrity(true);
+        }
       } else {
         updateLinkPillUI(
           "ok",
@@ -2226,9 +2228,12 @@
       try {
         const res = await fetchWithTimeout("/api/status", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ force_download: forceDownload })
-        }, 15000);
+          headers: {
+            "Content-Type": "application/json",
+            "X-Client-Id": CLIENT_TAB_ID
+          },
+          body: JSON.stringify({ force_download: forceDownload, cid: CLIENT_TAB_ID })
+        }, 22000);
         const parsed = await parseJsonResponseSafe(res);
 
         // Qualsiasi 5xx (502/503/504/500) o risposta HTML non-JSON blocca IMMEDIATAMENTE l'interfaccia!
@@ -2240,13 +2245,22 @@
         const data = parsed.data;
         if (!parsed.ok) {
           if (parsed.status === 429 && data.retry_after_sec) {
-            updateCooldownSec = Math.max(updateCooldownSec, Number(data.retry_after_sec));
-            updateNowButtonUI();
+            const retrySec = Math.max(2, Number(data.retry_after_sec));
+            if (forceDownload) {
+              updateCooldownSec = Math.max(updateCooldownSec, retrySec);
+              updateNowButtonUI();
+              showToast(data.error || "Update NOW in cooldown.", "warn");
+            } else {
+              // Riprova automaticamente in background senza bloccare il tasto Update NOW
+              const jitterMs = Math.floor(Math.random() * 1500);
+              setTimeout(() => fetchAssessment(false), retrySec * 1000 + 800 + jitterMs);
+            }
+          } else {
+            showToast(data.error || "Richiesta non disponibile.", "warn");
           }
           if (latestData && latestData.last_internet_fetch_utc) {
             document.getElementById("lastFetchTime").textContent = latestData.last_internet_fetch_utc;
           }
-          showToast(data.error || "Richiesta non disponibile.", "warn");
           return;
         }
 
