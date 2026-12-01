@@ -8,7 +8,6 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-# Stile dark cockpit coerente con il tuo index.html
 st.markdown(
     """
     <style>
@@ -89,10 +88,10 @@ def _render_bar24(slots: list, is_pri_zero: bool, big: bool = False) -> str:
     return f'<div class="bar24">{"".join(cells)}</div>'
 
 
-@st.fragment(run_every=30)
 def render_dashboard():
     force_dl = st.session_state.pop("force_download", False)
-    data = core.build_full_assessment(force_download=force_dl)
+    with st.spinner("Caricamento Excel e dati meteo (METAR/TAF)..."):
+        data = core.build_full_assessment(force_download=force_dl)
 
     if data.get("pri_zero_not_ok"):
         st.markdown(
@@ -214,4 +213,82 @@ def render_dashboard():
             st.rerun()
 
     # RAW METAR / TAF / SNOWTAM
-    raw_met
+    raw_metar = apt["metar"]["raw"] if apt["metar"] else "N.A."
+    raw_taf = apt["taf"]["raw"] if apt["taf"] else "N.A."
+    snow_desc = (
+        " | ".join(f"{', '.join(s['reasons'])} ({s['valid_str']})" for s in apt["snowtam_alerts"])
+        if apt["snowtam_alerts"]
+        else f"{apt['snowtam_ui_state']} ({apt['snowtam_note']})"
+    )
+    st.markdown(
+        f'<div class="raw-box">'
+        f"<div><strong>METAR:</strong> {html.escape(raw_metar)}</div>"
+        f"<div><strong>TAF:</strong> {html.escape(raw_taf)}</div>"
+        f"<div><strong>SNOWTAM:</strong> {html.escape(snow_desc)}</div>"
+        f"</div>",
+        unsafe_allow_html=True,
+    )
+
+    # OVERRIDE MANUALE
+    with st.expander("✏️ Override / Simula METAR, TAF, SNOWTAM"):
+        o1, o2, o3 = st.columns(3)
+        ovr_m = o1.text_area("METAR manuale", value=apt["raw_metar_input"], height=70, key=f"om_{apt['icao']}")
+        ovr_t = o2.text_area("TAF manuale", value=apt["raw_taf_input"], height=70, key=f"ot_{apt['icao']}")
+        ovr_s = o3.text_area("SNOWTAM manuale", value=apt["raw_snowtam_input"], height=70, key=f"os_{apt['icao']}")
+        b1, b2, _ = st.columns([1, 1, 4])
+        if b1.button("Applica", key=f"apply_{apt['icao']}", use_container_width=True):
+            with core.STATE_LOCK:
+                if ovr_m.strip() or ovr_t.strip() or ovr_s.strip():
+                    core.SHARED_OVERRIDES[apt["icao"]] = {
+                        "metar": ovr_m.strip(),
+                        "taf": ovr_t.strip(),
+                        "snowtam": ovr_s.strip(),
+                    }
+                else:
+                    core.SHARED_OVERRIDES.pop(apt["icao"], None)
+            st.rerun()
+        if b2.button("Ripristina", key=f"clear_{apt['icao']}", use_container_width=True):
+            with core.STATE_LOCK:
+                core.SHARED_OVERRIDES.pop(apt["icao"], None)
+            st.rerun()
+
+    # TIMELINE GRANDE 24H
+    st.caption("BARRA TEMPORALE AEROPORTO 24H (UTC)")
+    st.markdown(_render_bar24(apt["apt_slots"], apt["is_pri_zero"], big=True), unsafe_allow_html=True)
+
+    # PROCEDURE + TOGGLE ATC OFF
+    st.markdown("#### Procedure (clicca il selettore per disattivare/riattivare da ATC)")
+    for p in apt["procedures"]:
+        pc1, pc2, pc3 = st.columns([1.4, 1.3, 4.3])
+        with pc1:
+            is_active = not p["atc_disabled"]
+            toggled = st.checkbox(
+                f"**RWY {p['rwy']}** — {p['approach']}",
+                value=is_active,
+                key=f"proc_{apt['icao']}_{p['proc_key']}",
+            )
+            if toggled != is_active:
+                with core.STATE_LOCK:
+                    s = core.SHARED_DISABLED_PROCS.setdefault(apt["icao"], set())
+                    if not toggled:
+                        s.add(p["proc_key"])
+                    else:
+                        s.discard(p["proc_key"])
+                st.rerun()
+        with pc2:
+            if apt["is_pri_zero"]:
+                v_req = p["min_vis_als_out_m"] if apt["als_out"] else p["min_vis_m"]
+                st.caption(f"Min: {p['min_ceil_ft']}ft / {v_req}m")
+            else:
+                v30 = (p["sma30_vis_als_out_m"] if apt["als_out"] else p["sma30_vis_m"]) or p["min_vis_m"]
+                v15 = (p["sma15_vis_als_out_m"] if apt["als_out"] else p["sma15_vis_m"]) or v30
+                st.caption(f"SMA30: {p['sma30_ceil_ft']}ft/{v30}m  \nSMA15: {p['sma15_ceil_ft']}ft/{v15}m")
+        with pc3:
+            st.markdown(_render_bar24(p["slots"], apt["is_pri_zero"]), unsafe_allow_html=True)
+
+
+try:
+    render_dashboard()
+except Exception as e:
+    st.error("Errore durante il caricamento della dashboard:")
+    st.exception(e)
