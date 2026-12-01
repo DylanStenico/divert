@@ -150,15 +150,22 @@ MAX_TOTAL_WIND_NIGHT_KT = 25.0
 MAX_HEADWIND_KT = 40.0
 MAX_TAILWIND_KT = 20.0
 REFRESH_INTERVAL_SEC = 300  # 5 minuti
+MAX_DATA_AGE_SEC = 390      # 6m 30s (5m + 90s margine: oltre questo limite i dati sono considerati SCADUTI)
+RETRY_ON_FAILURE_SEC = 30   # Ritenta ogni 30s se il feed meteo upstream fallisce
+SERVER_BOOT_ID = uuid.uuid4().hex[:10]
 
 
 class LiveDataCache:
-    """Thread-safe in-memory cache for METAR, TAF, and SNOWTAM data refreshed every 5 minutes."""
+    """Thread-safe in-memory cache for METAR, TAF, and SNOWTAM with strict freshness & integrity tracking."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self.last_fetch_utc: Optional[datetime.datetime] = None
         self.last_fetch_mono: float = 0.0
+        self.last_attempt_mono: float = 0.0
+        self.last_fetch_error: Optional[str] = None
+        self.consecutive_fetch_failures: int = 0
+        self.airports_with_wx: int = 0
         self.live_wx: Dict[str, Dict[str, Optional[str]]] = {}
         self.live_snowtams: Dict[str, Dict[str, Any]] = {}
         self.fetch_in_progress: bool = False
@@ -166,11 +173,15 @@ class LiveDataCache:
     def refresh_now(self, icaos: List[str], force: bool = False) -> bool:
         with self._lock:
             now_mono = time.monotonic()
-            if not force and self.last_fetch_utc is not None and (now_mono - self.last_fetch_mono) < REFRESH_INTERVAL_SEC:
-                return False
             if self.fetch_in_progress:
                 return False
+            if not force:
+                if self.last_fetch_utc is not None and (now_mono - self.last_fetch_mono) < REFRESH_INTERVAL_SEC:
+                    return False
+                if self.last_attempt_mono > 0 and (now_mono - self.last_attempt_mono) < RETRY_ON_FAILURE_SEC:
+                    return False
             self.fetch_in_progress = True
+            self.last_attempt_mono = now_mono
 
         log_verbose("FETCH", f"Avvio download METAR/TAF/SNOWTAM per {len(icaos)} aeroporti: {icaos}")
         try:
@@ -178,37 +189,114 @@ class LiveDataCache:
             snow = fetch_live_snowtams(icaos)
             m_ok = sum(1 for v in wx.values() if v.get("metar"))
             t_ok = sum(1 for v in wx.values() if v.get("taf"))
+            wx_any = sum(1 for v in wx.values() if v.get("metar") or v.get("taf"))
             s_ok = sum(1 for v in snow.values() if v.get("status") == "OK")
             log_verbose("FETCH", f"Download completato: METAR={m_ok}/{len(icaos)}, TAF={t_ok}/{len(icaos)}, SNOWTAM_FEED_OK={s_ok}/{len(icaos)}")
             for ic in icaos:
                 if wx[ic].get("error"):
                     log_verbose("FETCH_WARN", f"{ic}: {wx[ic]['error']}")
+
             now_utc = datetime.datetime.now(datetime.timezone.utc)
-            with self._lock:
-                self.live_wx = wx
-                self.live_snowtams = snow
-                self.last_fetch_utc = now_utc
-                self.last_fetch_mono = time.monotonic()
+            if wx_any > 0:
+                with self._lock:
+                    self.live_wx = wx
+                    self.live_snowtams = snow
+                    self.last_fetch_utc = now_utc
+                    self.last_fetch_mono = time.monotonic()
+                    self.last_fetch_error = None
+                    self.consecutive_fetch_failures = 0
+                    self.airports_with_wx = wx_any
+                return True
+            else:
+                # INTEGRITA': NON aggiornare last_fetch_utc/mono se 0 aeroporti hanno ricevuto dati!
+                err_msg = "Feed meteo NOAA/AviationWeather non raggiungibile (0 dati ricevuti)"
+                log_verbose("FETCH_ERROR", err_msg)
+                with self._lock:
+                    if not self.live_wx:
+                        self.live_wx = wx
+                    if not self.live_snowtams:
+                        self.live_snowtams = snow
+                    self.last_fetch_error = err_msg
+                    self.consecutive_fetch_failures += 1
+                    self.airports_with_wx = 0
+                return False
         except Exception as e:
-            log_verbose("FETCH_ERROR", f"Eccezione durante download: {type(e).__name__}: {e}")
-            now_utc = datetime.datetime.now(datetime.timezone.utc)
+            err_msg = f"Errore download meteo upstream: {type(e).__name__}: {e}"
+            log_verbose("FETCH_ERROR", err_msg)
             with self._lock:
                 if not self.live_wx:
-                    self.live_wx = {i: {"metar": None, "taf": None, "source": "Timeout", "error": "Download lento/timeout"} for i in icaos}
+                    self.live_wx = {i: {"metar": None, "taf": None, "source": "Offline", "error": "Download fallito"} for i in icaos}
                 if not self.live_snowtams:
                     self.live_snowtams = {i: {"raw_snowtams": [], "status": "OFFLINE", "note": "Feed non disp."} for i in icaos}
-                self.last_fetch_utc = now_utc
-                self.last_fetch_mono = time.monotonic()
-            return True
+                self.last_fetch_error = err_msg
+                self.consecutive_fetch_failures += 1
+            return False
         finally:
             with self._lock:
                 self.fetch_in_progress = False
 
     def is_expired(self) -> bool:
         with self._lock:
+            now_mono = time.monotonic()
             if self.last_fetch_utc is None:
+                if self.last_attempt_mono > 0 and (now_mono - self.last_attempt_mono) < RETRY_ON_FAILURE_SEC:
+                    return False
                 return True
-            return (time.monotonic() - self.last_fetch_mono) >= REFRESH_INTERVAL_SEC
+            if (now_mono - self.last_fetch_mono) >= REFRESH_INTERVAL_SEC:
+                if self.last_attempt_mono > 0 and (now_mono - self.last_attempt_mono) < RETRY_ON_FAILURE_SEC:
+                    return False
+                return True
+            return False
+
+    def get_integrity_summary(self) -> Dict[str, Any]:
+        with self._lock:
+            last_dt = self.last_fetch_utc
+            age_sec = int(time.monotonic() - self.last_fetch_mono) if last_dt else None
+            in_prog = self.fetch_in_progress
+            last_err = self.last_fetch_error
+            failures = self.consecutive_fetch_failures
+            wx_cnt = self.airports_with_wx
+
+        if last_dt is None:
+            if in_prog:
+                data_fresh = True
+                int_status = "INITIALIZING"
+                int_msg = "Download iniziale dati meteo in corso..."
+            else:
+                data_fresh = False
+                int_status = "UPSTREAM_ERROR"
+                int_msg = last_err or "Nessun dato meteo scaricato dai feed ufficiali."
+        elif age_sec is not None and age_sec > MAX_DATA_AGE_SEC:
+            data_fresh = False
+            int_status = "STALE_UPSTREAM"
+            mins = age_sec // 60
+            secs = age_sec % 60
+            detail = f" ({last_err})" if last_err else ""
+            int_msg = f"Dati meteo non aggiornati da {mins}m {secs:02d}s (limite 5 min superato){detail}"
+        else:
+            data_fresh = True
+            int_status = "OK"
+            int_msg = "OK"
+
+        next_ref = max(0, REFRESH_INTERVAL_SEC - age_sec) if age_sec is not None else 0
+        if in_prog and next_ref < 5:
+            next_ref = 5
+        elif not data_fresh and next_ref < 10:
+            next_ref = 10
+
+        return {
+            "last_fetch_utc": last_dt.strftime("%d/%m/%Y %H:%M:%SZ") if last_dt else "Mai scaricato",
+            "cache_age_sec": age_sec,
+            "max_data_age_sec": MAX_DATA_AGE_SEC,
+            "next_refresh_in_sec": next_ref,
+            "fetch_in_progress": in_prog,
+            "data_fresh": data_fresh,
+            "integrity_status": int_status,
+            "integrity_message": int_msg,
+            "last_fetch_error": last_err,
+            "consecutive_fetch_failures": failures,
+            "airports_with_wx": wx_cnt,
+        }
 
     def snapshot(self, icaos: List[str]) -> Dict[str, Any]:
         with self._lock:
@@ -224,24 +312,12 @@ class LiveDataCache:
                 }
                 for k in icaos
             }
-            last_dt = self.last_fetch_utc
-            age_sec = int(time.monotonic() - self.last_fetch_mono) if last_dt else None
-            in_prog = self.fetch_in_progress
-
-        next_ref = max(0, REFRESH_INTERVAL_SEC - age_sec) if age_sec is not None else 0
-        if in_prog and next_ref < 5:
-            next_ref = 5
-
+        summary = self.get_integrity_summary()
         return {
             "live_wx": wx_copy,
             "live_snowtams": snow_copy,
-            "last_fetch_utc": last_dt.strftime("%d/%m/%Y %H:%M:%SZ") if last_dt else "Mai scaricato",
-            "cache_age_sec": age_sec,
-            "next_refresh_in_sec": next_ref,
-            "fetch_in_progress": in_prog,
+            **summary,
         }
-
-
 CACHE = LiveDataCache()
 
 # ==============================================================================
@@ -292,7 +368,7 @@ def get_shared_state_snapshot() -> Tuple[Dict[str, bool], Dict[str, set], int]:
     return als_copy, dis_copy, ver
 
 
-_bg_started = False
+_bg_thread: Optional[threading.Thread] = None
 _bg_lock = threading.Lock()
 
 
@@ -306,17 +382,17 @@ def _background_poller() -> None:
                 if icaos:
                     if CACHE.refresh_now(icaos, force=False):
                         broadcast_state_change()
-        except Exception:
-            pass
+        except Exception as e:
+            log_verbose("POLLER_ERR", f"Errore nel thread poller: {e}")
 
 
 def ensure_background_poller() -> None:
-    global _bg_started
+    global _bg_thread
     with _bg_lock:
-        if not _bg_started:
-            t = threading.Thread(target=_background_poller, daemon=True, name="wx-5min-poller")
-            t.start()
-            _bg_started = True
+        if _bg_thread is None or not _bg_thread.is_alive():
+            _bg_thread = threading.Thread(target=_background_poller, daemon=True, name="wx-5min-poller")
+            _bg_thread.start()
+            log_verbose("POLLER", "Thread aggiornamento automatico 5m avviato.")
 
 
 def _parse_int_opt(val: Any) -> Optional[int]:
@@ -952,8 +1028,17 @@ def build_full_assessment(force_download: bool = False) -> Dict[str, Any]:
         if _ASSESSMENT_CACHE_KEY == cache_key and _ASSESSMENT_CACHE_DATA is not None:
             cached = dict(_ASSESSMENT_CACHE_DATA)
             cached["generated_at_utc"] = now_utc.strftime("%d/%m/%Y %H:%M:%SZ")
+            cached["server_boot_id"] = SERVER_BOOT_ID
+            cached["last_internet_fetch_utc"] = snap["last_fetch_utc"]
+            cached["cache_age_sec"] = snap["cache_age_sec"]
+            cached["max_data_age_sec"] = snap["max_data_age_sec"]
             cached["next_refresh_in_sec"] = snap["next_refresh_in_sec"]
             cached["fetch_in_progress"] = snap["fetch_in_progress"]
+            cached["data_fresh"] = snap["data_fresh"] if len(airports) > 0 else False
+            cached["integrity_status"] = snap["integrity_status"] if len(airports) > 0 else "NO_AIRPORTS"
+            cached["integrity_message"] = snap["integrity_message"] if len(airports) > 0 else "Nessun aeroporto configurato nel file Excel."
+            cached["consecutive_fetch_failures"] = snap["consecutive_fetch_failures"]
+            cached["airports_with_wx"] = snap["airports_with_wx"]
             return cached
 
     timeline_start = now_utc.replace(minute=0, second=0, microsecond=0)
@@ -1288,9 +1373,17 @@ def build_full_assessment(force_download: bool = False) -> Dict[str, Any]:
 
     result_obj = {
         "generated_at_utc": now_utc.strftime("%d/%m/%Y %H:%M:%SZ"),
+        "server_boot_id": SERVER_BOOT_ID,
         "last_internet_fetch_utc": snap["last_fetch_utc"],
+        "cache_age_sec": snap["cache_age_sec"],
+        "max_data_age_sec": snap["max_data_age_sec"],
         "next_refresh_in_sec": snap["next_refresh_in_sec"],
         "fetch_in_progress": snap["fetch_in_progress"],
+        "data_fresh": snap["data_fresh"] if len(evaluated_airports) > 0 else False,
+        "integrity_status": snap["integrity_status"] if len(evaluated_airports) > 0 else "NO_AIRPORTS",
+        "integrity_message": snap["integrity_message"] if len(evaluated_airports) > 0 else "Nessun aeroporto configurato nel file Excel.",
+        "consecutive_fetch_failures": snap["consecutive_fetch_failures"],
+        "airports_with_wx": snap["airports_with_wx"],
         "refresh_interval_sec": REFRESH_INTERVAL_SEC,
         "timeline_hours": [{"hour": s[0].strftime("%H:%M"), "day": s[0].strftime("%d/%m")} for s in slots],
         "max_xwind_kt": DEFAULT_MAX_XWIND_KT,
@@ -1317,7 +1410,7 @@ def add_security_headers_and_gzip(response):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
-    if request.path.startswith("/api/") and response.mimetype != "text/event-stream":
+    if (request.path == "/" or request.path.startswith("/api/")) and response.mimetype != "text/event-stream":
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
 
     # Comprimi in Gzip risposte JSON/HTML >= 1KB (riduce /api/status da ~970KB a ~35KB)
@@ -1353,9 +1446,39 @@ def favicon():
     return "", 204
 
 
+@app.route("/api/heartbeat", methods=["GET"])
+def api_heartbeat():
+    """Controllo bilaterale leggero di liveness server + integrità/freschezza dati meteo."""
+    ensure_background_poller()
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    airports, _ = load_airports_from_excel(EXCEL_PATH)
+    summary = CACHE.get_integrity_summary()
+    with STATE_LOCK:
+        ver = STATE_VERSION
+    has_apts = len(airports) > 0
+    return jsonify({
+        "ok": True,
+        "server_boot_id": SERVER_BOOT_ID,
+        "server_utc": now_utc.strftime("%d/%m/%Y %H:%M:%SZ"),
+        "state_version": ver,
+        "airports_loaded": len(airports),
+        "data_fresh": summary["data_fresh"] if has_apts else False,
+        "integrity_status": summary["integrity_status"] if has_apts else "NO_AIRPORTS",
+        "integrity_message": summary["integrity_message"] if has_apts else "Nessun aeroporto configurato nel file Excel.",
+        "last_fetch_utc": summary["last_fetch_utc"],
+        "cache_age_sec": summary["cache_age_sec"],
+        "max_data_age_sec": summary["max_data_age_sec"],
+        "next_refresh_in_sec": summary["next_refresh_in_sec"],
+        "fetch_in_progress": summary["fetch_in_progress"],
+        "consecutive_fetch_failures": summary["consecutive_fetch_failures"],
+        "airports_with_wx": summary["airports_with_wx"],
+    })
+
+
 @app.route("/api/events")
 def api_events():
-    """Server-Sent Events endpoint (max 8 client contemporanei, deduplica per tab cid, keepalive 10s)."""
+    """Server-Sent Events endpoint (max 8 client contemporanei, deduplica per tab cid, ping JSON ogni 10s)."""
+    ensure_background_poller()
     raw_cid = (request.args.get("cid") or "").strip()
     cid = raw_cid if _CID_RE.match(raw_cid) else f"anon-{uuid.uuid4().hex[:12]}"
 
@@ -1375,11 +1498,25 @@ def api_events():
 
     log_verbose("SSE", f"Client connesso ({active_now}/{MAX_SSE_CLIENTS}) cid={cid[:12]} IP={get_client_ip()}")
 
+    def _build_ping_payload() -> str:
+        summary = CACHE.get_integrity_summary()
+        with STATE_LOCK:
+            ver = STATE_VERSION
+        return json.dumps({
+            "version": ver,
+            "server_boot_id": SERVER_BOOT_ID,
+            "cache_age_sec": summary["cache_age_sec"],
+            "max_data_age_sec": summary["max_data_age_sec"],
+            "data_fresh": summary["data_fresh"],
+            "integrity_status": summary["integrity_status"],
+            "integrity_message": summary["integrity_message"],
+            "last_fetch_utc": summary["last_fetch_utc"],
+            "fetch_in_progress": summary["fetch_in_progress"],
+        })
+
     def event_stream():
         try:
-            with STATE_LOCK:
-                init_ver = STATE_VERSION
-            yield f"data: {json.dumps({'version': init_ver})}\n\n"
+            yield f"data: {_build_ping_payload()}\n\n"
             while True:
                 try:
                     msg = q.get(timeout=10)
@@ -1387,7 +1524,7 @@ def api_events():
                         break
                     yield f"data: {msg}\n\n"
                 except queue.Empty:
-                    yield ": keepalive\n\n"
+                    yield f"event: ping\ndata: {_build_ping_payload()}\n\n"
         finally:
             with SSE_LOCK:
                 if SSE_SUBSCRIBERS.get(cid) is q:

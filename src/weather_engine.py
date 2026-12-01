@@ -952,13 +952,18 @@ def fetch_live_metar_taf(icaos: List[str]) -> Dict[str, Dict[str, Optional[str]]
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         futs = [pool.submit(_get_metars), pool.submit(_get_tafs)]
-        for fut in as_completed(futs, timeout=16):
-            try:
-                fut.result()
-            except Exception as e:
-                for icao in icaos:
-                    prev = results[icao]["error"] or ""
-                    results[icao]["error"] = (prev + f" {e}").strip()
+        try:
+            for fut in as_completed(futs, timeout=16):
+                try:
+                    fut.result()
+                except Exception as e:
+                    for icao in icaos:
+                        prev = results[icao]["error"] or ""
+                        results[icao]["error"] = (prev + f" {e}").strip()
+        except Exception as e:
+            for icao in icaos:
+                prev = results[icao]["error"] or ""
+                results[icao]["error"] = (prev + f" pool_timeout: {e}").strip()
 
     missing_icaos = [i for i in icaos if not results[i]["metar"] or not results[i]["taf"]]
     if missing_icaos:
@@ -993,11 +998,14 @@ def fetch_live_metar_taf(icaos: List[str]) -> Dict[str, Dict[str, Optional[str]]
 
         with ThreadPoolExecutor(max_workers=6) as pool:
             futs = [pool.submit(_tgftp_one, i) for i in missing_icaos]
-            for fut in as_completed(futs, timeout=10):
-                try:
-                    fut.result()
-                except Exception:
-                    pass
+            try:
+                for fut in as_completed(futs, timeout=10):
+                    try:
+                        fut.result()
+                    except Exception:
+                        pass
+            except Exception:
+                pass
 
     return results
 
