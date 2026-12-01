@@ -117,7 +117,30 @@ MAX_SSE_CLIENTS = 8
 FORCE_REFRESH_COOLDOWN_SEC = 30
 FORCE_REFRESH_LOCK = threading.Lock()
 LAST_FORCE_REFRESH_MONO: float = 0.0
+STATUS_RATE_WINDOW_SEC = 10.0
+STATUS_RATE_MAX_REQS = 4  # Max 4 chiamate /api/status ogni 10s per IP (protegge banda da vecchie tab)
+STATUS_RATE_LOCK = threading.Lock()
+_STATUS_REQ_TIMESTAMPS: Dict[str, List[float]] = {}
 _ICAO_RE = re.compile(r"^[A-Z0-9]{4}$")
+
+
+def check_status_ip_rate_limit(ip: str) -> Tuple[bool, int]:
+    now_mono = time.monotonic()
+    with STATUS_RATE_LOCK:
+        # Pulizia leggera se la mappa cresce
+        if len(_STATUS_REQ_TIMESTAMPS) > 200:
+            stale_ips = [k for k, ts_list in _STATUS_REQ_TIMESTAMPS.items() if not ts_list or (now_mono - ts_list[-1]) > 60.0]
+            for k in stale_ips:
+                _STATUS_REQ_TIMESTAMPS.pop(k, None)
+        ts_list = _STATUS_REQ_TIMESTAMPS.get(ip, [])
+        ts_list = [t for t in ts_list if (now_mono - t) < STATUS_RATE_WINDOW_SEC]
+        if len(ts_list) >= STATUS_RATE_MAX_REQS:
+            retry_sec = max(1, int(math.ceil(STATUS_RATE_WINDOW_SEC - (now_mono - ts_list[0]))))
+            _STATUS_REQ_TIMESTAMPS[ip] = ts_list
+            return False, retry_sec
+        ts_list.append(now_mono)
+        _STATUS_REQ_TIMESTAMPS[ip] = ts_list
+        return True, 0
 
 
 def get_configured_pin() -> str:
@@ -296,11 +319,7 @@ class LiveDataCache:
             int_status = "OK"
             int_msg = "OK"
 
-        next_ref = max(0, REFRESH_INTERVAL_SEC - age_sec) if age_sec is not None else 0
-        if in_prog and next_ref < 5:
-            next_ref = 5
-        elif not data_fresh and next_ref < 10:
-            next_ref = 10
+        next_ref = max(10, REFRESH_INTERVAL_SEC - age_sec) if age_sec is not None else 10
 
         return {
             "last_fetch_utc": last_dt.strftime("%d/%m/%Y %H:%M:%SZ") if last_dt else "Mai scaricato",
@@ -418,7 +437,7 @@ def ensure_background_poller() -> None:
 
 def _reset_state_after_fork() -> None:
     """Garantisce stato pulito e nessun lock/flag bloccato dopo il fork() di Gunicorn."""
-    global _bg_thread, _bg_pid, _bg_lock, STATE_LOCK, SSE_LOCK, ASSESSMENT_CACHE_LOCK, FORCE_REFRESH_LOCK, EXCEL_CACHE_LOCK, AUDIT_LOCK
+    global _bg_thread, _bg_pid, _bg_lock, STATE_LOCK, SSE_LOCK, ASSESSMENT_CACHE_LOCK, FORCE_REFRESH_LOCK, STATUS_RATE_LOCK, EXCEL_CACHE_LOCK, AUDIT_LOCK
     _bg_thread = None
     _bg_pid = None
     _bg_lock = threading.Lock()
@@ -426,6 +445,7 @@ def _reset_state_after_fork() -> None:
     SSE_LOCK = threading.Lock()
     ASSESSMENT_CACHE_LOCK = threading.Lock()
     FORCE_REFRESH_LOCK = threading.Lock()
+    STATUS_RATE_LOCK = threading.Lock()
     EXCEL_CACHE_LOCK = threading.Lock()
     AUDIT_LOCK = threading.Lock()
     CACHE.reset_after_fork()
@@ -1677,6 +1697,14 @@ def api_status():
         force_download = bool(payload.get("force_download", False))
     else:
         force_download = request.args.get("force_download", "false").lower() == "true"
+
+    if not force_download:
+        allowed, retry_after = check_status_ip_rate_limit(get_client_ip())
+        if not allowed:
+            return jsonify({
+                "error": f"Troppe richieste /api/status ravvicinate: ricarica la pagina (Ctrl+F5) o attendi {retry_after}s.",
+                "retry_after_sec": retry_after,
+            }), 429
 
     if force_download:
         with FORCE_REFRESH_LOCK:
