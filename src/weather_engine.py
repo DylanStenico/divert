@@ -91,45 +91,112 @@ def parse_mag_var(var_str: str) -> float:
     return val if m.group(2) == "E" else -val
 
 
+def _angle_in_cw_arc(angle_deg: float, start_deg: float, end_deg: float) -> bool:
+    """Restituisce True se angle_deg cade nell'arco orario da start_deg a end_deg (estremi inclusi)."""
+    a = angle_deg % 360.0
+    s = start_deg % 360.0
+    e = end_deg % 360.0
+    span = (e - s) % 360.0
+    if span == 0.0:
+        return True
+    pos = (a - s) % 360.0
+    return pos <= span + 1e-6
+
+
 def compute_wind_components(
     wind_dir_true: Optional[int],
     wind_spd_kt: Optional[int],
     wind_gust_kt: Optional[int],
     rwy_str: Optional[str],
-    var_mag_str: str
+    var_mag_str: str,
+    wind_raw: Optional[str] = None,
 ) -> Dict[str, Any]:
     if not rwy_str or rwy_str == "CIRCLING" or wind_spd_kt is None:
-        return {"crosswind_kt": None, "crosswind_gust_kt": None, "headwind_kt": None, "note": "N/A"}
+        return {
+            "crosswind_kt": None,
+            "crosswind_gust_kt": None,
+            "headwind_kt": None,
+            "max_headwind_kt": None,
+            "max_tailwind_kt": None,
+            "is_variable_dir": False,
+            "note": "N/A",
+        }
 
     m = re.match(r"^(\d{2})", str(rwy_str).strip())
     if not m:
-        return {"crosswind_kt": None, "crosswind_gust_kt": None, "headwind_kt": None, "note": "N/A"}
+        return {
+            "crosswind_kt": None,
+            "crosswind_gust_kt": None,
+            "headwind_kt": None,
+            "max_headwind_kt": None,
+            "max_tailwind_kt": None,
+            "is_variable_dir": False,
+            "note": "N/A",
+        }
 
     rwy_mag = int(m.group(1)) * 10
     var_east = parse_mag_var(var_mag_str)
-    rwy_true = (rwy_mag + var_east) % 360
+    rwy_true = (rwy_mag + var_east) % 360.0
+    eff_spd = float(max(wind_spd_kt, wind_gust_kt)) if wind_gust_kt is not None else float(wind_spd_kt)
 
+    # Vento completamente variabile (VRB) o sensore direzione guasto (///):
+    # caso peggiore in OGNI direzione (100% traverso, 100% tailwind, 100% headwind, raffiche comprese)
     if wind_dir_true is None:
-        eff_spd = wind_gust_kt if wind_gust_kt else wind_spd_kt
         return {
-            "crosswind_kt": wind_spd_kt,
-            "crosswind_gust_kt": eff_spd,
-            "headwind_kt": 0,
+            "crosswind_kt": round(float(wind_spd_kt), 1),
+            "crosswind_gust_kt": round(eff_spd, 1),
+            "headwind_kt": round(-eff_spd, 1),
+            "max_headwind_kt": round(eff_spd, 1),
+            "max_tailwind_kt": round(eff_spd, 1),
+            "is_variable_dir": True,
             "rwy_true": round(rwy_true, 1),
-            "note": "VRB (worst-case 90°)"
+            "note": "VRB/UNK (worst-case tutte le direzioni)",
         }
 
-    angle_rad = math.radians((wind_dir_true - rwy_true + 540) % 360 - 180)
-    xwind = abs(wind_spd_kt * math.sin(angle_rad))
-    hwind = wind_spd_kt * math.cos(angle_rad)
-    xwind_gust = abs(wind_gust_kt * math.sin(angle_rad)) if wind_gust_kt else xwind
+    # Eventuale variabilità direzionale dddVddd (es. 20015G25KT 160V240)
+    cand_dirs: List[float] = [float(wind_dir_true)]
+    var_range_note = ""
+    if wind_raw:
+        mv = re.search(r"\b(\d{3})V(\d{3})\b", str(wind_raw).upper())
+        if mv:
+            d1 = float(int(mv.group(1)) % 360)
+            d2 = float(int(mv.group(2)) % 360)
+            cand_dirs.extend([d1, d2])
+            for card in (rwy_true, (rwy_true + 90.0) % 360.0, (rwy_true + 180.0) % 360.0, (rwy_true + 270.0) % 360.0):
+                if _angle_in_cw_arc(card, d1, d2):
+                    cand_dirs.append(card)
+            var_range_note = f" [{mv.group(1)}V{mv.group(2)}]"
+
+    xwind_steady_list = []
+    xwind_gust_list = []
+    hw_list = []
+    tw_list = []
+    for d in cand_dirs:
+        ang = math.radians((d - rwy_true + 540.0) % 360.0 - 180.0)
+        sin_a = abs(math.sin(ang))
+        cos_a = math.cos(ang)
+        xwind_steady_list.append(wind_spd_kt * sin_a)
+        xwind_gust_list.append(eff_spd * sin_a)
+        hw_val = eff_spd * cos_a
+        if hw_val >= 0.0:
+            hw_list.append(hw_val)
+        else:
+            tw_list.append(-hw_val)
+
+    base_ang = math.radians((wind_dir_true - rwy_true + 540.0) % 360.0 - 180.0)
+    hwind_steady = wind_spd_kt * math.cos(base_ang)
+    max_hw = max(hw_list) if hw_list else 0.0
+    max_tw = max(tw_list) if tw_list else 0.0
 
     return {
-        "crosswind_kt": round(xwind, 1),
-        "crosswind_gust_kt": round(xwind_gust, 1),
-        "headwind_kt": round(hwind, 1),
+        "crosswind_kt": round(max(xwind_steady_list), 1),
+        "crosswind_gust_kt": round(max(xwind_gust_list), 1),
+        "headwind_kt": round(hwind_steady, 1),
+        "max_headwind_kt": round(max_hw, 1),
+        "max_tailwind_kt": round(max_tw, 1),
+        "is_variable_dir": bool(var_range_note),
         "rwy_true": round(rwy_true, 1),
-        "note": f"RWY {rwy_mag:03d}°M ({int(round(rwy_true)):03d}°T)"
+        "note": f"RWY {rwy_mag:03d}°M ({int(round(rwy_true)):03d}°T){var_range_note}",
     }
 
 
@@ -275,17 +342,20 @@ def parse_visibility_and_rvr(tokens: List[str], rwy_filter: Optional[str] = None
 
 
 def parse_wind(tokens: List[str]) -> Tuple[Optional[int], Optional[int], Optional[int], str]:
-    for t in tokens:
-        m = re.match(r"^(VRB|\d{3})(\d{2,3})(?:G(\d{2,3}))?(KT|MPS)$", t)
+    for idx, t in enumerate(tokens):
+        m = re.match(r"^(VRB|///|\d{3})(\d{2,3})(?:G(\d{2,3}))?(KT|MPS)$", t)
         if m:
-            wdir = None if m.group(1) == "VRB" else int(m.group(1))
+            wdir = None if m.group(1) in ("VRB", "///") else int(m.group(1))
             spd = int(m.group(2))
             gst = int(m.group(3)) if m.group(3) else None
             if m.group(4) == "MPS":
                 spd = int(round(spd * 1.94384))
                 if gst:
                     gst = int(round(gst * 1.94384))
-            return wdir, spd, gst, t
+            raw_str = t
+            if wdir is not None and idx + 1 < len(tokens) and re.match(r"^\d{3}V\d{3}$", tokens[idx + 1]):
+                raw_str = f"{t} {tokens[idx + 1]}"
+            return wdir, spd, gst, raw_str
     return None, None, None, "N/A"
 
 

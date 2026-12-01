@@ -120,29 +120,56 @@ FORCE_REFRESH_COOLDOWN_SEC = 30
 FORCE_REFRESH_LOCK = threading.Lock()
 LAST_FORCE_REFRESH_MONO: float = 0.0
 STATUS_RATE_WINDOW_SEC = 10.0
-STATUS_RATE_MAX_REQS = 4  # Max 4 chiamate /api/status ogni 10s per IP (protegge banda da vecchie tab)
+STATUS_RATE_MAX_PER_TAB = 3       # Max 3 chiamate /api/status ogni 10s per singola scheda (con cid)
+STATUS_RATE_MAX_LEGACY_IP = 4     # Max 4 chiamate /api/status ogni 10s per IP per vecchie tab senza cid
+STATUS_RATE_MAX_NAT_IP = 24       # Tetto globale per IP condiviso NAT (fino a 8 PC contemporanei in sala)
 STATUS_RATE_LOCK = threading.Lock()
 _STATUS_REQ_TIMESTAMPS: Dict[str, List[float]] = {}
 _ICAO_RE = re.compile(r"^[A-Z0-9]{4}$")
 
 
-def check_status_ip_rate_limit(ip: str) -> Tuple[bool, int]:
+def check_status_rate_limit(ip: str, cid: str = "") -> Tuple[bool, int]:
+    """
+    Rate limit NAT-friendly per /api/status:
+    - Se presente cid valido (tab aggiornata): max 3 req/10s per scheda + tetto globale 24 req/10s per IP NAT.
+    - Se cid assente (vecchia tab non ricaricata): max 4 req/10s per IP.
+    """
     now_mono = time.monotonic()
+    has_cid = bool(cid and _CID_RE.match(cid))
     with STATUS_RATE_LOCK:
-        # Pulizia leggera se la mappa cresce
-        if len(_STATUS_REQ_TIMESTAMPS) > 200:
-            stale_ips = [k for k, ts_list in _STATUS_REQ_TIMESTAMPS.items() if not ts_list or (now_mono - ts_list[-1]) > 60.0]
-            for k in stale_ips:
+        if len(_STATUS_REQ_TIMESTAMPS) > 300:
+            stale_keys = [k for k, ts_list in _STATUS_REQ_TIMESTAMPS.items() if not ts_list or (now_mono - ts_list[-1]) > 60.0]
+            for k in stale_keys:
                 _STATUS_REQ_TIMESTAMPS.pop(k, None)
-        ts_list = _STATUS_REQ_TIMESTAMPS.get(ip, [])
-        ts_list = [t for t in ts_list if (now_mono - t) < STATUS_RATE_WINDOW_SEC]
-        if len(ts_list) >= STATUS_RATE_MAX_REQS:
-            retry_sec = max(1, int(math.ceil(STATUS_RATE_WINDOW_SEC - (now_mono - ts_list[0]))))
-            _STATUS_REQ_TIMESTAMPS[ip] = ts_list
-            return False, retry_sec
-        ts_list.append(now_mono)
-        _STATUS_REQ_TIMESTAMPS[ip] = ts_list
-        return True, 0
+
+        if has_cid:
+            tab_key = f"tab:{ip}:{cid}"
+            nat_key = f"nat:{ip}"
+            tab_ts = [t for t in _STATUS_REQ_TIMESTAMPS.get(tab_key, []) if (now_mono - t) < STATUS_RATE_WINDOW_SEC]
+            nat_ts = [t for t in _STATUS_REQ_TIMESTAMPS.get(nat_key, []) if (now_mono - t) < STATUS_RATE_WINDOW_SEC]
+            if len(tab_ts) >= STATUS_RATE_MAX_PER_TAB:
+                retry_sec = max(1, int(math.ceil(STATUS_RATE_WINDOW_SEC - (now_mono - tab_ts[0]))))
+                _STATUS_REQ_TIMESTAMPS[tab_key] = tab_ts
+                return False, retry_sec
+            if len(nat_ts) >= STATUS_RATE_MAX_NAT_IP:
+                retry_sec = max(1, int(math.ceil(STATUS_RATE_WINDOW_SEC - (now_mono - nat_ts[0]))))
+                _STATUS_REQ_TIMESTAMPS[nat_key] = nat_ts
+                return False, retry_sec
+            tab_ts.append(now_mono)
+            nat_ts.append(now_mono)
+            _STATUS_REQ_TIMESTAMPS[tab_key] = tab_ts
+            _STATUS_REQ_TIMESTAMPS[nat_key] = nat_ts
+            return True, 0
+        else:
+            leg_key = f"legacy:{ip}"
+            leg_ts = [t for t in _STATUS_REQ_TIMESTAMPS.get(leg_key, []) if (now_mono - t) < STATUS_RATE_WINDOW_SEC]
+            if len(leg_ts) >= STATUS_RATE_MAX_LEGACY_IP:
+                retry_sec = max(1, int(math.ceil(STATUS_RATE_WINDOW_SEC - (now_mono - leg_ts[0]))))
+                _STATUS_REQ_TIMESTAMPS[leg_key] = leg_ts
+                return False, retry_sec
+            leg_ts.append(now_mono)
+            _STATUS_REQ_TIMESTAMPS[leg_key] = leg_ts
+            return True, 0
 
 
 def get_configured_pin() -> str:
@@ -196,14 +223,19 @@ class LiveDataCache:
         self.live_snowtams: Dict[str, Dict[str, Any]] = {}
         self.fetch_in_progress: bool = False
         self.fetch_started_mono: float = 0.0
+        self._fetch_done_event = threading.Event()
+        self._fetch_done_event.set()
 
     def reset_after_fork(self) -> None:
         self._lock = threading.Lock()
         self.fetch_in_progress = False
         self.fetch_started_mono = 0.0
         self.last_attempt_mono = 0.0
+        self._fetch_done_event = threading.Event()
+        self._fetch_done_event.set()
 
     def refresh_now(self, icaos: List[str], force: bool = False) -> bool:
+        wait_event = None
         with self._lock:
             now_mono = time.monotonic()
             if self.fetch_in_progress:
@@ -211,16 +243,28 @@ class LiveDataCache:
                     log_verbose("FETCH_WARN", "fetch_in_progress bloccato oltre 45s -> reset automatico.")
                     self.fetch_in_progress = False
                     self.fetch_started_mono = 0.0
+                    self._fetch_done_event.set()
                 else:
-                    return False
-            if not force:
-                if self.last_fetch_utc is not None and (now_mono - self.last_fetch_mono) < REFRESH_INTERVAL_SEC:
-                    return False
-                if self.last_attempt_mono > 0 and (now_mono - self.last_attempt_mono) < RETRY_ON_FAILURE_SEC:
-                    return False
-            self.fetch_in_progress = True
-            self.fetch_started_mono = now_mono
-            self.last_attempt_mono = now_mono
+                    if force:
+                        wait_event = self._fetch_done_event
+                    else:
+                        return False
+            if wait_event is None:
+                if not force:
+                    if self.last_fetch_utc is not None and (now_mono - self.last_fetch_mono) < REFRESH_INTERVAL_SEC:
+                        return False
+                    if self.last_attempt_mono > 0 and (now_mono - self.last_attempt_mono) < RETRY_ON_FAILURE_SEC:
+                        return False
+                self.fetch_in_progress = True
+                self.fetch_started_mono = now_mono
+                self.last_attempt_mono = now_mono
+                self._fetch_done_event.clear()
+
+        if wait_event is not None:
+            # Update NOW premuto mentre il poller stava già scaricando: attendi la fine del download in corso
+            log_verbose("FETCH", "Update NOW in attesa del download già in corso...")
+            wait_event.wait(timeout=20.0)
+            return False
 
         log_verbose("FETCH", f"Avvio download METAR/TAF/SNOWTAM per {len(icaos)} aeroporti: {icaos}")
         try:
@@ -302,6 +346,7 @@ class LiveDataCache:
             with self._lock:
                 self.fetch_in_progress = False
                 self.fetch_started_mono = 0.0
+                self._fetch_done_event.set()
 
     def is_expired(self) -> bool:
         with self._lock:
@@ -408,13 +453,32 @@ def make_proc_key(proc: Dict[str, Any]) -> str:
     return f"{proc.get('rwy', '')}|{proc.get('approach', '')}"
 
 
+def _build_sse_state_payload(ver: Optional[int] = None) -> str:
+    """Costruisce payload JSON SSE completo con stato di integrità/freschezza (evita sblocchi falsi)."""
+    summary = CACHE.get_integrity_summary()
+    if ver is None:
+        with STATE_LOCK:
+            ver = STATE_VERSION
+    return json.dumps({
+        "version": ver,
+        "server_boot_id": SERVER_BOOT_ID,
+        "cache_age_sec": summary["cache_age_sec"],
+        "max_data_age_sec": summary["max_data_age_sec"],
+        "data_fresh": summary["data_fresh"],
+        "integrity_status": summary["integrity_status"],
+        "integrity_message": summary["integrity_message"],
+        "last_fetch_utc": summary["last_fetch_utc"],
+        "fetch_in_progress": summary["fetch_in_progress"],
+    })
+
+
 def broadcast_state_change() -> int:
     """Increments global state version and notifies all connected browsers via SSE."""
     global STATE_VERSION
     with STATE_LOCK:
         STATE_VERSION += 1
         ver = STATE_VERSION
-    payload = json.dumps({"version": ver})
+    payload = _build_sse_state_payload(ver)
     with SSE_LOCK:
         dead_cids = []
         for cid, q in SSE_SUBSCRIBERS.items():
@@ -765,29 +829,25 @@ def _check_wind(
     max_xwind_kt: float = DEFAULT_MAX_XWIND_KT,
 ) -> Dict[str, Any]:
     max_total_wind = MAX_TOTAL_WIND_NIGHT_KT if is_night else MAX_TOTAL_WIND_DAY_KT
-    wdir, wspd, wgst, _ = wind_tuple
-    wind_comp = compute_wind_components(wdir, wspd, wgst, rwy_str, var_mag)
+    wdir, wspd, wgst, wraw = wind_tuple
+    wind_comp = compute_wind_components(wdir, wspd, wgst, rwy_str, var_mag, wind_raw=wraw)
     op_wind_kt = _calc_op_wind_kt(wspd, wgst)
 
-    hwind_steady = wind_comp.get("headwind_kt")
-    hwind_gust = None
-    if wgst is not None and wind_comp.get("rwy_true") is not None and wdir is not None:
-        ang = math.radians((wdir - wind_comp["rwy_true"] + 540) % 360 - 180)
-        hwind_gust = wgst * math.cos(ang)
-
-    if hwind_steady is not None:
-        if hwind_gust is not None:
-            hwind_eff = hwind_gust if abs(hwind_gust) >= abs(hwind_steady) else hwind_steady
-        else:
-            hwind_eff = hwind_steady
-        rwy_wind_str = f"HW/TW: {round(abs(hwind_eff), 1)}kt"
+    max_hw = wind_comp.get("max_headwind_kt")
+    max_tw = wind_comp.get("max_tailwind_kt")
+    if max_hw is not None or max_tw is not None:
+        hw_val = max_hw or 0.0
+        tw_val = max_tw or 0.0
+        aligned_max = max(hw_val, tw_val)
+        hwind_eff = -tw_val if tw_val >= hw_val else hw_val
+        rwy_wind_str = f"HW/TW: {round(aligned_max, 1)}kt"
     else:
         hwind_eff = None
         rwy_wind_str = "HW/TW: N/D"
 
     reasons = []
     wind_ok = True
-    # 1) Max 25 kt al traverso (raffiche comprese)
+    # 1) Max 25 kt al traverso (raffiche comprese; per VRB//// 100% al traverso; per dddVddd caso peggiore nel settore)
     if wind_comp["crosswind_gust_kt"] is not None and wind_comp["crosswind_gust_kt"] > max_xwind_kt:
         wind_ok = False
         reasons.append(f"{src_name} XW {wind_comp['crosswind_gust_kt']}kt > {max_xwind_kt:.0f}kt")
@@ -798,14 +858,13 @@ def _check_wind(
         period_lbl = "NIGHT" if is_night else "DAY"
         reasons.append(f"{src_name} WIND OP {_fmt_kt(op_wind_kt)}kt > {max_total_wind:.0f}kt ({period_lbl})")
 
-    # 3) Max 40 kt in faccia (HW) / max 20 kt in coda (TW), raffiche comprese
-    if hwind_eff is not None:
-        if hwind_eff > MAX_HEADWIND_KT:
-            wind_ok = False
-            reasons.append(f"{src_name} HW {hwind_eff:.1f}kt > {MAX_HEADWIND_KT:.0f}kt")
-        elif hwind_eff < -MAX_TAILWIND_KT:
-            wind_ok = False
-            reasons.append(f"{src_name} TW {abs(hwind_eff):.1f}kt > {MAX_TAILWIND_KT:.0f}kt")
+    # 3) Max 40 kt in faccia (HW) / max 20 kt in coda (TW), raffiche comprese (per VRB//// 100% allineato)
+    if max_hw is not None and max_hw > MAX_HEADWIND_KT:
+        wind_ok = False
+        reasons.append(f"{src_name} HW {max_hw:.1f}kt > {MAX_HEADWIND_KT:.0f}kt")
+    if max_tw is not None and max_tw > MAX_TAILWIND_KT:
+        wind_ok = False
+        reasons.append(f"{src_name} TW {max_tw:.1f}kt > {MAX_TAILWIND_KT:.0f}kt")
 
     return {
         "ok": wind_ok,
@@ -1435,41 +1494,42 @@ def build_full_assessment(force_download: bool = False) -> Dict[str, Any]:
         apt_until_badge = compute_until_badge(apt_slots, slots)
         apt_current_status = apt_slots[0]["status"] if apt_slots else "NO_DATA"
 
-        # Resume Ceiling Ora
-        cur_ceiling_str = "N.A."
-        if metar_data and not metar_data.get("is_stale"):
-            if metar_data["ceil_ft"] is None:
-                cur_ceiling_str = "N.D."
-            else:
-                cur_ceiling_str = "CAVOK / NSC" if metar_data["ceil_ft"] >= 99999 else f"{metar_data['ceil_ft']} ft"
-        elif taf_data:
-            taf0 = get_taf_conditions_at_hour(taf_data, slots[0][0], slots[0][1])
-            if taf0 and taf0["ceil_ft"] is not None:
-                cur_ceiling_str = "CAVOK / NSC" if taf0["ceil_ft"] >= 99999 else f"{taf0['ceil_ft']} ft"
-
-        # Resume Visibilita Ora: worst value read directly from active METAR or TAF (no conversion)
-        cur_vis_str = "N.A."
+        # Resume Ceiling Ora & Visibilita Ora: worst-case coerente con il primo quadratino orario (METAR + TREND + TAF)
+        taf0 = get_taf_conditions_at_hour(taf_data, slots[0][0], slots[0][1]) if taf_data else None
+        ceil_candidates: List[int] = []
+        ceil_sensor_nd = False
         vis_candidates = []
-        if metar_data and not metar_data.get("is_stale"):
-            m_rvr = metar_data["vis_info"]["min_rvr_m"]
-            m_vis = metar_data["vis_info"]["effective_vis_m"]
-            if m_rvr is not None:
-                vis_candidates.append((m_rvr, f"RVR {m_rvr} m"))
-            elif m_vis is not None:
-                vis_candidates.append((m_vis, f"VIS {m_vis} m"))
-        if taf_data:
-            taf0 = get_taf_conditions_at_hour(taf_data, slots[0][0], slots[0][1])
-            if taf0:
-                t_rvr = taf0.get("min_rvr_m")
-                t_vis = taf0.get("effective_vis_m")
-                if t_rvr is not None:
-                    vis_candidates.append((t_rvr, f"RVR {t_rvr} m"))
-                elif t_vis is not None:
-                    vis_candidates.append((t_vis, f"VIS {t_vis} m"))
 
-        if vis_candidates:
-            worst_cand = min(vis_candidates, key=lambda x: x[0])
-            cur_vis_str = worst_cand[1]
+        if metar_data and not metar_data.get("is_stale"):
+            m_ceil_w, m_vis_w, _, m_rvr_w, _ = _extract_metar_worst(metar_data)
+            if m_ceil_w is not None:
+                ceil_candidates.append(m_ceil_w)
+            else:
+                ceil_sensor_nd = True
+            if m_rvr_w is not None:
+                vis_candidates.append((m_rvr_w, f"RVR {m_rvr_w} m"))
+            elif m_vis_w is not None:
+                vis_candidates.append((m_vis_w, f"VIS {m_vis_w} m"))
+
+        if taf0:
+            if taf0.get("ceil_ft") is not None:
+                ceil_candidates.append(taf0["ceil_ft"])
+            t_rvr = taf0.get("min_rvr_m")
+            t_vis = taf0.get("effective_vis_m")
+            if t_rvr is not None:
+                vis_candidates.append((t_rvr, f"RVR {t_rvr} m"))
+            elif t_vis is not None:
+                vis_candidates.append((t_vis, f"VIS {t_vis} m"))
+
+        if ceil_candidates:
+            worst_ceil = min(ceil_candidates)
+            cur_ceiling_str = "CAVOK / NSC" if worst_ceil >= 99999 else f"{worst_ceil} ft"
+        elif ceil_sensor_nd:
+            cur_ceiling_str = "N.D."
+        else:
+            cur_ceiling_str = "N.A."
+
+        cur_vis_str = min(vis_candidates, key=lambda x: x[0])[1] if vis_candidates else "N.A."
 
         # Airport current wind summary
         cur_xwind_str = "XW: N/D"
@@ -1674,25 +1734,9 @@ def api_events():
 
     log_verbose("SSE", f"Client connesso ({active_now}/{MAX_SSE_CLIENTS}) cid={cid[:12]} IP={get_client_ip()}")
 
-    def _build_ping_payload() -> str:
-        summary = CACHE.get_integrity_summary()
-        with STATE_LOCK:
-            ver = STATE_VERSION
-        return json.dumps({
-            "version": ver,
-            "server_boot_id": SERVER_BOOT_ID,
-            "cache_age_sec": summary["cache_age_sec"],
-            "max_data_age_sec": summary["max_data_age_sec"],
-            "data_fresh": summary["data_fresh"],
-            "integrity_status": summary["integrity_status"],
-            "integrity_message": summary["integrity_message"],
-            "last_fetch_utc": summary["last_fetch_utc"],
-            "fetch_in_progress": summary["fetch_in_progress"],
-        })
-
     def event_stream():
         try:
-            yield f"data: {_build_ping_payload()}\n\n"
+            yield f"data: {_build_sse_state_payload()}\n\n"
             while True:
                 try:
                     msg = q.get(timeout=10)
@@ -1700,7 +1744,7 @@ def api_events():
                         break
                     yield f"data: {msg}\n\n"
                 except queue.Empty:
-                    yield f"event: ping\ndata: {_build_ping_payload()}\n\n"
+                    yield f"event: ping\ndata: {_build_sse_state_payload()}\n\n"
         finally:
             with SSE_LOCK:
                 if SSE_SUBSCRIBERS.get(cid) is q:
@@ -1725,11 +1769,13 @@ def api_status():
     if request.method == "POST":
         payload = request.get_json(silent=True) or {}
         force_download = bool(payload.get("force_download", False))
+        client_cid = str(payload.get("cid") or request.headers.get("X-Client-Id") or "").strip()
     else:
         force_download = request.args.get("force_download", "false").lower() == "true"
+        client_cid = str(request.args.get("cid") or request.headers.get("X-Client-Id") or "").strip()
 
     if not force_download:
-        allowed, retry_after = check_status_ip_rate_limit(get_client_ip())
+        allowed, retry_after = check_status_rate_limit(get_client_ip(), client_cid)
         if not allowed:
             return jsonify({
                 "error": f"Troppe richieste /api/status ravvicinate: ricarica la pagina (Ctrl+F5) o attendi {retry_after}s.",
