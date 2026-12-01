@@ -31,6 +31,8 @@ from weather_engine import (
     parse_snowtam_text,
     fetch_live_metar_taf,
     fetch_live_snowtams,
+    pick_newer_metar,
+    pick_newer_taf,
 )
 
 app = Flask(
@@ -236,13 +238,41 @@ class LiveDataCache:
             now_utc = datetime.datetime.now(datetime.timezone.utc)
             if wx_any > 0:
                 with self._lock:
-                    self.live_wx = wx
+                    merged_wx: Dict[str, Dict[str, Optional[str]]] = {}
+                    for ic in icaos:
+                        prev_entry = self.live_wx.get(ic, {"metar": None, "taf": None, "source": "None", "error": None})
+                        new_entry = wx.get(ic, {"metar": None, "taf": None, "source": "None", "error": None})
+
+                        prev_m = prev_entry.get("metar")
+                        cand_m = new_entry.get("metar")
+                        best_m, m_changed = pick_newer_metar(prev_m, cand_m, now_utc)
+                        if prev_m and not m_changed and cand_m and cand_m != prev_m:
+                            log_verbose("FETCH_GUARD", f"{ic}: ignorato METAR più vecchio, mantenuto in cache quello più recente.")
+                        elif prev_m and not cand_m:
+                            log_verbose("FETCH_GUARD", f"{ic}: METAR assente in questo fetch, mantenuto temporaneamente quello in cache.")
+
+                        prev_t = prev_entry.get("taf")
+                        cand_t = new_entry.get("taf")
+                        best_t, t_changed = pick_newer_taf(prev_t, cand_t, now_utc)
+                        if prev_t and not t_changed and cand_t and cand_t != prev_t:
+                            log_verbose("FETCH_GUARD", f"{ic}: ignorato TAF più vecchio, mantenuto in cache quello più recente.")
+                        elif prev_t and not cand_t:
+                            log_verbose("FETCH_GUARD", f"{ic}: TAF assente in questo fetch, mantenuto temporaneamente quello in cache.")
+
+                        merged_wx[ic] = {
+                            "metar": best_m,
+                            "taf": best_t,
+                            "source": new_entry.get("source") if (m_changed or t_changed) else prev_entry.get("source", new_entry.get("source")),
+                            "error": None if (best_m or best_t) else new_entry.get("error"),
+                        }
+
+                    self.live_wx = merged_wx
                     self.live_snowtams = snow
                     self.last_fetch_utc = now_utc
                     self.last_fetch_mono = time.monotonic()
                     self.last_fetch_error = None
                     self.consecutive_fetch_failures = 0
-                    self.airports_with_wx = wx_any
+                    self.airports_with_wx = sum(1 for v in merged_wx.values() if v.get("metar") or v.get("taf"))
                 return True
             else:
                 # INTEGRITA': NON aggiornare last_fetch_utc/mono se 0 aeroporti hanno ricevuto dati!

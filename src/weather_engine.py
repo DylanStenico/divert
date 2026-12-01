@@ -348,7 +348,9 @@ def parse_sig_wx_tokens(tokens: List[str]) -> List[str]:
 def parse_metar_raw(raw_metar: str, ref_utc: datetime.datetime) -> Optional[Dict[str, Any]]:
     if not raw_metar:
         return None
-    clean = re.sub(r"\s+", " ", raw_metar.strip().upper())
+    clean = normalize_metar_raw(raw_metar)
+    if not clean:
+        return None
     main_part = clean.split(" RMK ")[0]
     tokens = main_part.split(" ")
 
@@ -442,10 +444,135 @@ def parse_metar_raw(raw_metar: str, ref_utc: datetime.datetime) -> Optional[Dict
     }
 
 
-def parse_taf_raw(raw_taf: str, ref_utc: datetime.datetime) -> Optional[Dict[str, Any]]:
+def normalize_taf_raw(raw_taf: Optional[str]) -> Optional[str]:
+    """Normalizza spazi, a-capo e rimuove prefissi 'TAF' duplicati (es. 'TAF TAF EYSA' -> 'TAF EYSA')."""
     if not raw_taf:
         return None
     clean = re.sub(r"\s+", " ", raw_taf.strip().upper())
+    clean = re.sub(r"^(?:TAF\s+)+", "TAF ", clean)
+    return clean if clean else None
+
+
+def normalize_metar_raw(raw_metar: Optional[str]) -> Optional[str]:
+    """Normalizza spazi e prefissi 'METAR'/'SPECI' duplicati."""
+    if not raw_metar:
+        return None
+    clean = re.sub(r"\s+", " ", raw_metar.strip().upper())
+    clean = re.sub(r"^(?:(METAR|SPECI)\s+)+", r"\1 ", clean)
+    return clean if clean else None
+
+
+def _extract_metar_sort_key(raw_metar: Optional[str], ref_utc: datetime.datetime) -> Optional[Tuple[datetime.datetime, int]]:
+    norm = normalize_metar_raw(raw_metar)
+    if not norm:
+        return None
+    tokens = norm.split(" RMK ")[0].split(" ")
+    if "NIL" in tokens:
+        return None
+    obs_dt = None
+    for t in tokens[:6]:
+        m = re.match(r"^(\d{2})(\d{2})(\d{2})Z$", t)
+        if m:
+            obs_dt = resolve_ddhh_to_utc(int(m.group(1)), int(m.group(2)), int(m.group(3)), ref_utc)
+            break
+    if obs_dt is None:
+        return None
+    prio = 0
+    if "COR" in tokens[:6]:
+        prio += 2
+    if "SPECI" in tokens[:4]:
+        prio += 1
+    return (obs_dt, prio)
+
+
+def _extract_taf_sort_key(raw_taf: Optional[str], ref_utc: datetime.datetime) -> Optional[Tuple[datetime.datetime, datetime.datetime, int, int]]:
+    norm = normalize_taf_raw(raw_taf)
+    if not norm:
+        return None
+    tokens = norm.split(" ")
+    if "NIL" in tokens:
+        return None
+    is_cnl = 1 if "CNL" in tokens else 0
+    issue_dt = None
+    valid_from = None
+    valid_to = None
+    for t in tokens[:8]:
+        mi = re.match(r"^(\d{2})(\d{2})(\d{2})Z$", t)
+        if mi and issue_dt is None:
+            issue_dt = resolve_ddhh_to_utc(int(mi.group(1)), int(mi.group(2)), int(mi.group(3)), ref_utc)
+        mv = re.match(r"^(\d{2})(\d{2})/(\d{2})(\d{2})$", t)
+        if mv and valid_from is None:
+            valid_from = resolve_ddhh_to_utc(int(mv.group(1)), int(mv.group(2)), 0, ref_utc)
+            valid_to = resolve_ddhh_to_utc(int(mv.group(3)), int(mv.group(4)), 0, valid_from + datetime.timedelta(hours=12))
+            break
+    if valid_from is None or valid_to is None:
+        return None
+    if issue_dt is None:
+        issue_dt = valid_from
+    prio = 0
+    if "AMD" in tokens[:6]:
+        prio += 2
+    if "COR" in tokens[:6]:
+        prio += 1
+    # Ordina prima per issue_time_utc, poi per valid_to_utc, poi AMD/COR, poi CNL
+    return (issue_dt, valid_to, prio, is_cnl)
+
+
+def pick_newer_metar(existing_raw: Optional[str], candidate_raw: Optional[str], ref_utc: datetime.datetime) -> Tuple[Optional[str], bool]:
+    """
+    Confronta due METAR e restituisce (vincente, candidate_ha_vinto).
+    Non sostituisce mai un METAR più recente con uno più vecchio o vuoto.
+    """
+    cand = normalize_metar_raw(candidate_raw)
+    curr = normalize_metar_raw(existing_raw)
+    if not cand:
+        return curr, False
+    if not curr:
+        return cand, True
+    k_curr = _extract_metar_sort_key(curr, ref_utc)
+    k_cand = _extract_metar_sort_key(cand, ref_utc)
+    if k_cand is None:
+        return curr, False
+    if k_curr is None:
+        return cand, True
+    if k_cand >= k_curr:
+        return cand, True
+    return curr, False
+
+
+def pick_newer_taf(existing_raw: Optional[str], candidate_raw: Optional[str], ref_utc: datetime.datetime) -> Tuple[Optional[str], bool]:
+    """
+    Confronta due TAF e restituisce (vincente, candidate_ha_vinto).
+    Non sostituisce mai un TAF più recente (o ancora valido) con uno più vecchio o vuoto.
+    """
+    cand = normalize_taf_raw(candidate_raw)
+    curr = normalize_taf_raw(existing_raw)
+    if not cand:
+        return curr, False
+    if not curr:
+        return cand, True
+    k_curr = _extract_taf_sort_key(curr, ref_utc)
+    k_cand = _extract_taf_sort_key(cand, ref_utc)
+    if k_cand is None:
+        return curr, False
+    if k_curr is None:
+        return cand, True
+    # Se il TAF in cache è scaduto mentre il candidato è ancora valido, preferisci quello valido
+    curr_expired = k_curr[1] <= ref_utc
+    cand_expired = k_cand[1] <= ref_utc
+    if curr_expired and not cand_expired:
+        return cand, True
+    if not curr_expired and cand_expired:
+        return curr, False
+    if k_cand >= k_curr:
+        return cand, True
+    return curr, False
+
+
+def parse_taf_raw(raw_taf: str, ref_utc: datetime.datetime) -> Optional[Dict[str, Any]]:
+    clean = normalize_taf_raw(raw_taf)
+    if not clean:
+        return None
     tokens = clean.split(" ")
 
     # TAF cancellato (CNL) o NIL -> scarta invece di valutare come CAVOK
@@ -457,7 +584,7 @@ def parse_taf_raw(raw_taf: str, ref_utc: datetime.datetime) -> Optional[Dict[str
     valid_to_utc = None
     start_idx = 0
 
-    for i, t in enumerate(tokens[:6]):
+    for i, t in enumerate(tokens[:8]):
         mi = re.match(r"^(\d{2})(\d{2})(\d{2})Z$", t)
         if mi:
             issue_time_utc = resolve_ddhh_to_utc(int(mi.group(1)), int(mi.group(2)), int(mi.group(3)), ref_utc)
@@ -569,6 +696,7 @@ def parse_taf_raw(raw_taf: str, ref_utc: datetime.datetime) -> Optional[Dict[str
 
     return {
         "raw": clean,
+        "issue_time_utc": issue_time_utc,
         "issue_time_str": issue_time_utc.strftime("%d/%m/%Y %H:%MZ") if issue_time_utc else "N/A",
         "valid_from_utc": valid_from_utc,
         "valid_to_utc": valid_to_utc,
@@ -1001,8 +1129,13 @@ def fetch_live_metar_taf(icaos: List[str]) -> Dict[str, Dict[str, Optional[str]]
     if not icaos:
         return results
 
+    ref_utc = datetime.datetime.now(datetime.timezone.utc)
+    icao_set = set(icaos)
     ids_param = ",".join(icaos)
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+
+    _metar_hdr_re = re.compile(r"^(?:(?:METAR|SPECI)\s+)*(?:COR\s+)?([A-Z]{4})\b")
+    _taf_hdr_re = re.compile(r"^(?:TAF\s+)*(?:(?:AMD|COR)\s+)*([A-Z]{4})\b")
 
     def _get_metars():
         txt = _fetch_text_resilient(
@@ -1011,11 +1144,16 @@ def fetch_live_metar_taf(icaos: List[str]) -> Dict[str, Dict[str, Optional[str]]
             timeout=12,
         )
         if txt:
-            for line in txt.splitlines():
-                line = line.strip()
-                for icao in icaos:
-                    if line.startswith(icao + " ") or line.startswith("METAR " + icao + " ") or line.startswith("SPECI " + icao + " "):
-                        results[icao]["metar"] = line
+            for line in txt.replace("\r\n", "\n").splitlines():
+                norm_line = normalize_metar_raw(line)
+                if not norm_line:
+                    continue
+                m = _metar_hdr_re.match(norm_line)
+                if m and m.group(1) in icao_set:
+                    icao = m.group(1)
+                    winner, changed = pick_newer_metar(results[icao]["metar"], norm_line, ref_utc)
+                    if changed:
+                        results[icao]["metar"] = winner
                         results[icao]["source"] = "aviationweather.gov"
                         results[icao]["error"] = None
 
@@ -1026,12 +1164,22 @@ def fetch_live_metar_taf(icaos: List[str]) -> Dict[str, Dict[str, Optional[str]]
             timeout=12,
         )
         if txt:
-            blocks = re.split(r"\n(?=TAF\s+|(?:" + "|".join(icaos) + r")\s+)", txt)
+            norm_txt = txt.replace("\r\n", "\n").replace("\r", "\n")
+            # Riunisce eventuali intestazioni WMO 'TAF\nTAF EYSA' o 'TAF\nEYSA' sulla stessa riga prima dello split
+            norm_txt = re.sub(r"(?m)^\s*TAF\s*\n\s*(?=(?:TAF\b|AMD\b|COR\b|[A-Z]{4}\b))", "TAF ", norm_txt)
+            # Splitta ogni nuovo bollettino TAF anche se preceduto da spazi
+            split_pat = r"\n(?=\s*(?:TAF\b|(?:" + "|".join(icaos) + r")\s+\d{6}Z\b))"
+            blocks = re.split(split_pat, norm_txt)
             for blk in blocks:
-                flat = re.sub(r"\s+", " ", blk.strip())
-                for icao in icaos:
-                    if re.search(rf"\b{icao}\b", flat[:32]):
-                        results[icao]["taf"] = flat
+                flat = normalize_taf_raw(blk)
+                if not flat:
+                    continue
+                m = _taf_hdr_re.match(flat)
+                if m and m.group(1) in icao_set:
+                    icao = m.group(1)
+                    winner, changed = pick_newer_taf(results[icao]["taf"], flat, ref_utc)
+                    if changed:
+                        results[icao]["taf"] = winner
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         futs = [pool.submit(_get_metars), pool.submit(_get_tafs)]
@@ -1058,11 +1206,14 @@ def fetch_live_metar_taf(icaos: List[str]) -> Dict[str, Dict[str, Optional[str]]
                         headers_dict=headers,
                         timeout=6,
                     )
-                    lines = [l.strip() for l in txt_m.splitlines() if l.strip()]
+                    lines = [l.strip() for l in txt_m.replace("\r\n", "\n").splitlines() if l.strip()]
                     if lines:
-                        results[icao]["metar"] = lines[-1]
-                        results[icao]["source"] = "tgftp.nws.noaa.gov"
-                        results[icao]["error"] = None
+                        cand_m = normalize_metar_raw(lines[-1])
+                        winner, changed = pick_newer_metar(results[icao]["metar"], cand_m, ref_utc)
+                        if changed:
+                            results[icao]["metar"] = winner
+                            results[icao]["source"] = "tgftp.nws.noaa.gov"
+                            results[icao]["error"] = None
                 except Exception as e:
                     if not results[icao]["error"]:
                         results[icao]["error"] = str(e)
@@ -1073,9 +1224,14 @@ def fetch_live_metar_taf(icaos: List[str]) -> Dict[str, Dict[str, Optional[str]]
                         headers_dict=headers,
                         timeout=6,
                     )
-                    lines = [l.strip() for l in txt_t.splitlines() if l.strip()]
+                    lines = [l.strip() for l in txt_t.replace("\r\n", "\n").splitlines() if l.strip()]
                     if len(lines) >= 2:
-                        results[icao]["taf"] = " ".join(lines[1:])
+                        # La riga 0 su tgftp è il timestamp YYYY/MM/DD HH:MM; le righe successive possono avere 'TAF' duplicato
+                        body_lines = lines[1:] if re.match(r"^\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}", lines[0]) else lines
+                        cand_t = normalize_taf_raw(" ".join(body_lines))
+                        winner, changed = pick_newer_taf(results[icao]["taf"], cand_t, ref_utc)
+                        if changed:
+                            results[icao]["taf"] = winner
                 except Exception:
                     pass
 
@@ -1091,7 +1247,6 @@ def fetch_live_metar_taf(icaos: List[str]) -> Dict[str, Dict[str, Optional[str]]
                 pass
 
     return results
-
 
 def fetch_live_snowtams(icaos: List[str]) -> Dict[str, Dict[str, Any]]:
     """
