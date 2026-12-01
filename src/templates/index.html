@@ -33,6 +33,10 @@
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      max-width: 100%;
+      overflow-x: hidden;
+    }
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
       background: var(--bg-main);
@@ -670,6 +674,367 @@
     .tip-cond-badge.NOT_OK { background: #dc2626; color: #fff; }
     .tip-cond-badge.NO_DATA { background: #475569; color: #e2e8f0; }
     .tip-reason { color: #cbd5e1; line-height: 1.3; }
+
+    /* ==========================================================================
+       RESPONSIVE MOBILE / TABLET LAYOUT (ZERO HORIZONTAL SCROLL)
+       ========================================================================== */
+    @media (max-width: 920px) {
+      body {
+        padding: 8px 8px 24px;
+      }
+
+      /* Topbar stacking */
+      .topbar {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+        padding: 9px 10px;
+      }
+      .brand h1 {
+        font-size: 1.05rem;
+        letter-spacing: 1.8px;
+      }
+      .brand-subtitle {
+        font-size: 0.65rem;
+        line-height: 1.25;
+      }
+      .top-right {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: 6px;
+        width: 100%;
+      }
+      .info-chip {
+        grid-column: 1 / 2;
+        font-size: 0.7rem;
+        padding: 5px 8px;
+        display: flex;
+        align-items: center;
+      }
+      .top-right .btn {
+        grid-column: 2 / 3;
+        padding: 6px 10px;
+        font-size: 0.73rem;
+        white-space: nowrap;
+      }
+      .best-badge {
+        grid-column: 1 / -1;
+        text-align: center;
+        font-size: 0.78rem;
+        padding: 6px 10px;
+      }
+
+      /* Cockpit card & legend */
+      .resume-card {
+        padding: 8px;
+      }
+      .resume-header {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 6px;
+      }
+      .legend {
+        gap: 6px 10px;
+        font-size: 0.7rem;
+      }
+
+      /* Transform Cockpit table into zero-scroll mobile cards */
+      table.resume-table,
+      table.resume-table tbody {
+        display: block;
+        width: 100%;
+      }
+      table.resume-table thead {
+        display: none;
+      }
+      table.resume-table tr.apt-row {
+        display: grid;
+        grid-template-columns: auto auto 1fr auto;
+        align-items: center;
+        gap: 5px 8px;
+        padding: 9px 9px;
+        margin-bottom: 8px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: rgba(15, 23, 42, 0.55);
+      }
+      table.resume-table tr.apt-row.pri0-row {
+        background: rgba(14, 165, 233, 0.14);
+        border: 1px solid rgba(56, 189, 248, 0.65);
+        border-left: 4px solid #38bdf8;
+      }
+      table.resume-table tr.apt-row.pri0-row td:first-child {
+        border-left: none;
+      }
+      table.resume-table tr.apt-row.selected {
+        outline: 2px solid var(--accent);
+        background: rgba(56, 189, 248, 0.18);
+      }
+      table.resume-table tr.apt-row td {
+        display: block;
+        padding: 0;
+        border-bottom: none;
+        white-space: normal;
+      }
+      /* Row 1: PRI | ICAO | (spacer) | SNOWTAM */
+      table.resume-table tr.apt-row td:nth-child(1) { grid-column: 1; grid-row: 1; }
+      table.resume-table tr.apt-row td:nth-child(2) { grid-column: 2; grid-row: 1; }
+      table.resume-table tr.apt-row td:nth-child(7) { grid-column: 4; grid-row: 1; justify-self: end; }
+
+      /* Row 2: SIG WX (hidden if empty) */
+      table.resume-table tr.apt-row td:nth-child(8) {
+        grid-column: 1 / -1;
+        grid-row: 2;
+      }
+      table.resume-table tr.apt-row td:nth-child(8).sigwx-empty {
+        display: none;
+      }
+
+      /* Row 3: CEILING ORA (left) | VISIBILITÀ ORA (right) */
+      table.resume-table tr.apt-row td:nth-child(5) {
+        grid-column: 1 / 3;
+        grid-row: 3;
+        font-size: 0.74rem;
+      }
+      table.resume-table tr.apt-row td:nth-child(5)::before {
+        content: "CEIL: ";
+        color: var(--text-muted);
+        font-weight: 600;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      }
+      table.resume-table tr.apt-row td:nth-child(6) {
+        grid-column: 3 / -1;
+        grid-row: 3;
+        text-align: right;
+        font-size: 0.74rem;
+      }
+      table.resume-table tr.apt-row td:nth-child(6)::before {
+        content: "VIS: ";
+        color: var(--text-muted);
+        font-weight: 600;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      }
+
+      /* Row 4: METAR (left) | TAF (right) */
+      table.resume-table tr.apt-row td:nth-child(3) {
+        grid-column: 1 / 3;
+        grid-row: 4;
+        font-size: 0.69rem;
+      }
+      table.resume-table tr.apt-row td:nth-child(3)::before {
+        content: "METAR: ";
+        color: var(--text-muted);
+        font-weight: 700;
+      }
+      table.resume-table tr.apt-row td:nth-child(4) {
+        grid-column: 3 / -1;
+        grid-row: 4;
+        text-align: right;
+        font-size: 0.69rem;
+      }
+      table.resume-table tr.apt-row td:nth-child(4)::before {
+        content: "TAF: ";
+        color: var(--text-muted);
+        font-weight: 700;
+      }
+
+      /* Row 5: 24h bar wrapped cleanly into 2 rows x 12 hours */
+      table.resume-table tr.apt-row td:nth-child(9) {
+        grid-column: 1 / -1;
+        grid-row: 5;
+        padding-top: 4px;
+      }
+      .mini-bar-24 {
+        grid-template-columns: repeat(12, 1fr);
+        min-width: 0;
+        gap: 3px;
+      }
+      .r-cell {
+        height: 24px;
+        font-size: 0.7rem;
+      }
+
+      /* Alternates divider row on mobile */
+      table.resume-table tr.cockpit-divider {
+        display: block;
+        margin: 10px 0 8px;
+        border-radius: 6px;
+        overflow: hidden;
+      }
+      table.resume-table tr.cockpit-divider td {
+        display: block;
+        white-space: normal;
+        padding: 7px 9px;
+      }
+
+      /* Detail Panel on mobile */
+      .detail-panel {
+        padding: 10px 10px;
+      }
+      .detail-top {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+      }
+      .detail-title {
+        font-size: 0.92rem;
+        gap: 5px;
+      }
+      .detail-top > div:last-child {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 6px;
+      }
+      .detail-top .als-mini-btn,
+      .detail-top .btn {
+        width: 100%;
+        text-align: center;
+        padding: 7px 8px;
+        font-size: 0.74rem;
+      }
+      .raw-box {
+        font-size: 0.71rem;
+        padding: 7px 9px;
+        word-break: break-word;
+        overflow-wrap: anywhere;
+      }
+
+      /* Airport 24h big timeline -> 2 rows x 12 hours */
+      .big-timeline {
+        grid-template-columns: repeat(12, 1fr);
+        gap: 3px;
+      }
+      .bt-cell {
+        height: 30px;
+        font-size: 0.74rem;
+      }
+
+      /* Procedures table -> zero-scroll mobile cards */
+      table.proc-table,
+      table.proc-table tbody {
+        display: block;
+        width: 100%;
+      }
+      table.proc-table thead {
+        display: none;
+      }
+      table.proc-table tr.proc-row {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 6px 8px;
+        padding: 9px 9px;
+        margin-bottom: 8px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: rgba(15, 23, 42, 0.55);
+      }
+      table.proc-table td {
+        display: block;
+        padding: 0;
+        border-bottom: none;
+        white-space: normal;
+        overflow: visible;
+        text-overflow: clip;
+      }
+      /* Row 1: RWY | APPROACH */
+      table.proc-table tr.proc-row td:nth-child(1) {
+        grid-column: 1;
+        grid-row: 1;
+        font-size: 0.82rem;
+      }
+      table.proc-table tr.proc-row td:nth-child(2) {
+        grid-column: 2;
+        grid-row: 1;
+        text-align: right;
+        font-size: 0.82rem;
+      }
+      /* Row 2: Min Ceiling | Min Visibilità */
+      table.proc-table tr.proc-row td:nth-child(3) {
+        grid-column: 1;
+        grid-row: 2;
+        background: rgba(11, 17, 30, 0.55);
+        padding: 5px 7px;
+        border-radius: 5px;
+      }
+      table.proc-table tr.proc-row td:nth-child(3)::before {
+        content: "MIN CEILING";
+        display: block;
+        font-size: 0.62rem;
+        font-weight: 700;
+        color: var(--text-muted);
+        margin-bottom: 2px;
+      }
+      table.proc-table tr.proc-row td:nth-child(4) {
+        grid-column: 2;
+        grid-row: 2;
+        background: rgba(11, 17, 30, 0.55);
+        padding: 5px 7px;
+        border-radius: 5px;
+      }
+      table.proc-table tr.proc-row td:nth-child(4)::before {
+        content: "MIN VISIBILITÀ";
+        display: block;
+        font-size: 0.62rem;
+        font-weight: 700;
+        color: var(--text-muted);
+        margin-bottom: 2px;
+      }
+      /* Row 3: Ceiling Ora | Visibilità Ora */
+      table.proc-table tr.proc-row td:nth-child(5) {
+        grid-column: 1;
+        grid-row: 3;
+        background: rgba(11, 17, 30, 0.55);
+        padding: 5px 7px;
+        border-radius: 5px;
+      }
+      table.proc-table tr.proc-row td:nth-child(5)::before {
+        content: "CEILING ORA";
+        display: block;
+        font-size: 0.62rem;
+        font-weight: 700;
+        color: var(--text-muted);
+        margin-bottom: 2px;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      }
+      table.proc-table tr.proc-row td:nth-child(6) {
+        grid-column: 2;
+        grid-row: 3;
+        background: rgba(11, 17, 30, 0.55);
+        padding: 5px 7px;
+        border-radius: 5px;
+      }
+      table.proc-table tr.proc-row td:nth-child(6)::before {
+        content: "VISIBILITÀ ORA";
+        display: block;
+        font-size: 0.62rem;
+        font-weight: 700;
+        color: var(--text-muted);
+        margin-bottom: 2px;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      }
+      /* Row 4: Procedure 24h bar -> 2 rows x 12 hours */
+      table.proc-table tr.proc-row td:nth-child(7) {
+        grid-column: 1 / -1;
+        grid-row: 4;
+        padding-top: 3px;
+      }
+      .proc-bar-24 {
+        grid-template-columns: repeat(12, 1fr);
+        min-width: 0;
+        gap: 3px;
+      }
+      .p-cell {
+        height: 24px;
+        font-size: 0.7rem;
+      }
+
+      /* Tooltip adapted to small screens */
+      #tooltip {
+        min-width: 0;
+        width: min(350px, calc(100vw - 20px));
+        max-width: calc(100vw - 20px);
+      }
+    }
   </style>
 </head>
 <body>
@@ -882,20 +1247,29 @@
       moveTip(e);
     }
     function moveTip(e) {
-      const w = tooltipEl.offsetWidth || 320;
+      const w = tooltipEl.offsetWidth || 300;
       const h = tooltipEl.offsetHeight || 190;
-      const x = Math.min(window.innerWidth - w - 12, e.clientX + 14);
-      const y = Math.min(window.innerHeight - h - 12, e.clientY + 14);
-      tooltipEl.style.left = Math.max(8, x) + "px";
-      tooltipEl.style.top = Math.max(8, y) + "px";
+      let x = e.clientX + 14;
+      if (x + w > window.innerWidth - 10) {
+        x = Math.max(10, Math.min(window.innerWidth - w - 10, e.clientX - w / 2));
+      }
+      let y = e.clientY + 14;
+      if (y + h > window.innerHeight - 10) {
+        y = Math.max(10, e.clientY - h - 14);
+      }
+      tooltipEl.style.left = Math.max(10, x) + "px";
+      tooltipEl.style.top = Math.max(10, y) + "px";
     }
     function hideTip() {
       tooltipEl.style.display = "none";
     }
 
+    let activeTipTarget = null;
+
     document.addEventListener("mouseover", (e) => {
       const target = e.target.closest("[data-tip]");
       if (target) {
+        activeTipTarget = target;
         showTip(e, target.getAttribute("data-tip"));
       }
     });
@@ -906,10 +1280,27 @@
     });
     document.addEventListener("mouseout", (e) => {
       const target = e.target.closest("[data-tip]");
-      if (target) {
+      if (target && (!e.relatedTarget || !target.contains(e.relatedTarget))) {
+        activeTipTarget = null;
         hideTip();
       }
     });
+    document.addEventListener("click", (e) => {
+      const target = e.target.closest("[data-tip]");
+      if (target) {
+        e.stopPropagation();
+        if (activeTipTarget === target && tooltipEl.style.display === "block") {
+          activeTipTarget = null;
+          hideTip();
+        } else {
+          activeTipTarget = target;
+          showTip(e, target.getAttribute("data-tip"));
+        }
+      } else if (tooltipEl.style.display === "block") {
+        activeTipTarget = null;
+        hideTip();
+      }
+    }, true);
 
     async function fetchAssessment(forceDownload = false) {
       if (forceDownload) {
@@ -1083,7 +1474,7 @@
           <td style="font-family:monospace;font-size:0.74rem;font-weight:700;">${apt.cur_ceiling_str}</td>
           <td style="font-family:monospace;font-size:0.74rem;font-weight:700;">${apt.cur_vis_str}</td>
           <td>${snowCellHtml}</td>
-          <td>${sigWxCellHtml}</td>
+          <td class="${(apt.sig_wx_events && apt.sig_wx_events.length > 0) ? "" : "sigwx-empty"}">${sigWxCellHtml}</td>
           <td><div class="mini-bar-24">${bar24}</div></td>
         `;
         tbody.appendChild(tr);
