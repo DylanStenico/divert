@@ -136,18 +136,25 @@ def compute_wind_components(
 # ==============================================================================
 # METAR & TAF PARSER
 # ==============================================================================
-def parse_cloud_ceiling_ft(tokens: List[str]) -> Tuple[int, str]:
+def parse_cloud_ceiling_ft(tokens: List[str]) -> Tuple[Optional[int], str]:
     if any(t in ("CAVOK", "SKC", "NCD", "NSC", "CLR") for t in tokens):
         return 99999, "CAVOK/NSC (Unlimited)"
 
     ceilings = []
     details = []
+    sensor_unknown = False
     for t in tokens:
-        m = re.match(r"^(BKN|OVC)(\d{3})(CB|TCU)?$", t)
+        m = re.match(r"^(BKN|OVC)(\d{3})(CB|TCU|///)?$", t)
         if m:
             ft = int(m.group(2)) * 100
             ceilings.append(ft)
             details.append(f"{m.group(1)}{m.group(2)}{m.group(3) or ''}")
+            continue
+        mu = re.match(r"^(BKN|OVC)///$", t)
+        if mu:
+            ceilings.append(0)
+            details.append(f"{t} (0 ft)")
+            continue
         mv = re.match(r"^VV(\d{3}|///)$", t)
         if mv:
             if mv.group(1) == "///":
@@ -157,10 +164,15 @@ def parse_cloud_ceiling_ft(tokens: List[str]) -> Tuple[int, str]:
                 ft = int(mv.group(1)) * 100
                 ceilings.append(ft)
                 details.append(f"VV{mv.group(1)}")
+            continue
+        if re.match(r"^/{6}$", t):
+            sensor_unknown = True
 
     if ceilings:
         min_c = min(ceilings)
         return min_c, f"{min_c} ft ({', '.join(details)})"
+    if sensor_unknown:
+        return None, "////// (Sensore nubi N/D)"
     return 99999, "No BKN/OVC/VV (>20,000 ft)"
 
 
@@ -340,6 +352,10 @@ def parse_metar_raw(raw_metar: str, ref_utc: datetime.datetime) -> Optional[Dict
     main_part = clean.split(" RMK ")[0]
     tokens = main_part.split(" ")
 
+    # METAR NIL -> nessun dato valido disponibile
+    if "NIL" in tokens:
+        return None
+
     obs_time_utc = None
     for t in tokens[:4]:
         m = re.match(r"^(\d{2})(\d{2})(\d{2})Z$", t)
@@ -366,18 +382,43 @@ def parse_metar_raw(raw_metar: str, ref_utc: datetime.datetime) -> Optional[Dict
     trend_ceil = None
     trend_vis = None
     trend_rvr = None
+    trend_winds: List[Tuple[Optional[int], Optional[int], Optional[int], str]] = []
+    trend_sig_wx: List[str] = []
+
     if trend_tokens and trend_tokens[0] in ("BECMG", "TEMPO"):
-        tc, _ = parse_cloud_ceiling_ft(trend_tokens[1:])
-        tv = parse_visibility_and_rvr(trend_tokens[1:])
-        if tc < 99999:
-            trend_ceil = tc
-        if tv["effective_vis_m"] is not None:
-            trend_vis = tv["effective_vis_m"]
-        if tv["min_rvr_m"] is not None:
-            trend_rvr = tv["min_rvr_m"]
+        # Suddivide eventuali blocchi multipli (es. BECMG ... TEMPO ...)
+        trend_groups: List[List[str]] = []
+        cur_grp: List[str] = []
+        for tk in trend_tokens:
+            if tk in ("BECMG", "TEMPO", "NOSIG"):
+                if cur_grp:
+                    trend_groups.append(cur_grp)
+                cur_grp = [tk] if tk in ("BECMG", "TEMPO") else []
+            elif cur_grp:
+                cur_grp.append(tk)
+        if cur_grp:
+            trend_groups.append(cur_grp)
+
+        for grp in trend_groups:
+            body_tks = grp[1:]
+            if not body_tks:
+                continue
+            tc, _ = parse_cloud_ceiling_ft(body_tks)
+            tv = parse_visibility_and_rvr(body_tks)
+            tw = parse_wind(body_tks)
+            if tc is not None and tc < 99999:
+                trend_ceil = min(trend_ceil, tc) if trend_ceil is not None else tc
+            if tv["effective_vis_m"] is not None:
+                trend_vis = min(trend_vis, tv["effective_vis_m"]) if trend_vis is not None else tv["effective_vis_m"]
+            if tv["min_rvr_m"] is not None:
+                trend_rvr = min(trend_rvr, tv["min_rvr_m"]) if trend_rvr is not None else tv["min_rvr_m"]
+            if tw[3] != "N/A":
+                trend_winds.append(tw)
+            for swx in parse_sig_wx_tokens(body_tks):
+                if swx not in trend_sig_wx:
+                    trend_sig_wx.append(swx)
 
     sig_wx = parse_sig_wx_tokens(base_tokens)
-    trend_sig_wx = parse_sig_wx_tokens(trend_tokens[1:]) if (trend_tokens and trend_tokens[0] in ("BECMG", "TEMPO")) else []
 
     age_min = int(round((ref_utc - obs_time_utc).total_seconds() / 60.0))
 
@@ -391,6 +432,7 @@ def parse_metar_raw(raw_metar: str, ref_utc: datetime.datetime) -> Optional[Dict
         "ceil_note": ceil_note,
         "vis_info": vis_info,
         "wind": (wdir, wspd, wgst, wraw),
+        "trend_winds": trend_winds,
         "sig_wx": sig_wx,
         "trend_sig_wx": trend_sig_wx,
         "trend_ceil_ft": trend_ceil,
@@ -405,6 +447,10 @@ def parse_taf_raw(raw_taf: str, ref_utc: datetime.datetime) -> Optional[Dict[str
         return None
     clean = re.sub(r"\s+", " ", raw_taf.strip().upper())
     tokens = clean.split(" ")
+
+    # TAF cancellato (CNL) o NIL -> scarta invece di valutare come CAVOK
+    if "CNL" in tokens or "NIL" in tokens:
+        return None
 
     issue_time_utc = None
     valid_from_utc = None
@@ -488,17 +534,31 @@ def parse_taf_raw(raw_taf: str, ref_utc: datetime.datetime) -> Optional[Dict[str
 
     segments.append({"type": curr_type, "start": curr_start, "end": curr_end, "tokens": curr_tokens})
 
+    _cloud_tok_re = re.compile(r"^(?:FEW|SCT|BKN|OVC)(?:\d{3}|///)(?:CB|TCU|///)?$|^VV(?:\d{3}|///)$|^/{6}$")
     parsed_segments = []
     for seg in segments:
         ceil_ft, ceil_note = parse_cloud_ceiling_ft(seg["tokens"])
         vis_info = parse_visibility_and_rvr(seg["tokens"])
         wdir, wspd, wgst, wraw = parse_wind(seg["tokens"])
         seg_sig_wx = parse_sig_wx_tokens(seg["tokens"])
+        has_cloud_info = (
+            any(x in seg["tokens"] for x in ("CAVOK", "SKC", "NSC", "CLR", "NCD"))
+            or any(_cloud_tok_re.match(x) for x in seg["tokens"])
+        )
+        # In BASE o FM senza gruppi nubi espliciti, il cielo è illimitato (99999);
+        # in BECMG/TEMPO senza gruppi nubi, ceil_ft resta None (eredita il ceiling precedente).
+        if has_cloud_info:
+            seg_ceil = ceil_ft
+        elif seg["type"] in ("BASE", "FM"):
+            seg_ceil = 99999
+        else:
+            seg_ceil = None
         parsed_segments.append({
             "type": seg["type"],
             "start": seg["start"],
             "end": seg["end"],
-            "ceil_ft": ceil_ft if ceil_note != "No BKN/OVC/VV (>20,000 ft)" or any(x in seg["tokens"] for x in ("CAVOK", "SKC", "NSC", "CLR", "NCD")) else None,
+            "ceil_ft": seg_ceil,
+            "has_cloud_info": has_cloud_info,
             "ceil_note": ceil_note,
             "vis_info": vis_info,
             "wind": (wdir, wspd, wgst, wraw),
@@ -525,17 +585,18 @@ def get_taf_conditions_at_hour(taf_data: Optional[Dict[str, Any]], hour_start: d
 
     segs = taf_data["segments"]
     base = segs[0]
-    prev_ceil = base["ceil_ft"] if base["ceil_ft"] is not None else 99999
+    prev_ceil = base["ceil_ft"]
     prev_vis = base["vis_info"]["effective_vis_m"] if base["vis_info"]["effective_vis_m"] is not None else 10000
     prev_rvr_map = dict(base["vis_info"]["rvr_by_rwy"])
     prev_wind = base["wind"]
     prev_sig_wx = list(base.get("sig_wx", []))
     active_notes = [f"BASE({base['raw']})"]
+    active_fm_idx = 0
 
-    for seg in segs[1:]:
+    for idx, seg in enumerate(segs[1:], start=1):
         if seg["type"] == "FM" and seg["start"] <= hour_start:
-            if seg["ceil_ft"] is not None:
-                prev_ceil = seg["ceil_ft"]
+            active_fm_idx = idx
+            prev_ceil = seg["ceil_ft"]
             if seg["vis_info"]["effective_vis_m"] is not None:
                 prev_vis = seg["vis_info"]["effective_vis_m"]
             prev_rvr_map = dict(seg["vis_info"]["rvr_by_rwy"])
@@ -544,8 +605,8 @@ def get_taf_conditions_at_hour(taf_data: Optional[Dict[str, Any]], hour_start: d
             prev_sig_wx = list(seg.get("sig_wx", []))
             active_notes = [f"FM {seg['start'].strftime('%H:%MZ')}({seg['raw']})"]
 
-        elif seg["type"] == "BECMG" and seg["end"] <= hour_start:
-            if seg["ceil_ft"] is not None:
+        elif seg["type"] == "BECMG" and seg["end"] <= hour_start and idx > active_fm_idx:
+            if seg.get("has_cloud_info"):
                 prev_ceil = seg["ceil_ft"]
             if seg["vis_info"]["effective_vis_m"] is not None:
                 prev_vis = seg["vis_info"]["effective_vis_m"]
@@ -563,17 +624,36 @@ def get_taf_conditions_at_hour(taf_data: Optional[Dict[str, Any]], hour_start: d
     worst_vis = prev_vis
     worst_rvr_map = dict(prev_rvr_map)
     worst_wind = prev_wind
+    active_winds: List[Tuple[Optional[int], Optional[int], Optional[int], str]] = []
+    if prev_wind[3] != "N/A":
+        active_winds.append(prev_wind)
     active_sig_wx = list(prev_sig_wx)
 
-    for seg in segs[1:]:
+    def _merge_ceil(c_a: Optional[int], c_b: Optional[int]) -> Optional[int]:
+        if c_a is None or c_b is None:
+            return None
+        return min(c_a, c_b)
+
+    for idx, seg in enumerate(segs[1:], start=1):
+        # Un FM già attivo annulla tutti i gruppi TEMPO/BECMG/PROB precedenti
+        if idx < active_fm_idx:
+            continue
+
         if seg["type"] == "FM":
             if hour_start < seg["start"] < hour_end:
-                if seg["ceil_ft"] is not None:
-                    worst_ceil = min(worst_ceil, seg["ceil_ft"])
+                if seg.get("has_cloud_info") or seg["ceil_ft"] is not None:
+                    worst_ceil = _merge_ceil(worst_ceil, seg["ceil_ft"])
                 if seg["vis_info"]["effective_vis_m"] is not None:
                     worst_vis = min(worst_vis, seg["vis_info"]["effective_vis_m"])
                 for r, val in seg["vis_info"]["rvr_by_rwy"].items():
                     worst_rvr_map[r] = min(worst_rvr_map.get(r, 999999), val)
+                if seg["wind"][3] != "N/A":
+                    if seg["wind"] not in active_winds:
+                        active_winds.append(seg["wind"])
+                    cur_spd = worst_wind[2] or worst_wind[1] or 0
+                    new_spd = seg["wind"][2] or seg["wind"][1] or 0
+                    if new_spd > cur_spd:
+                        worst_wind = seg["wind"]
                 for wx_t in seg.get("sig_wx", []):
                     if wx_t not in active_sig_wx:
                         active_sig_wx.append(wx_t)
@@ -584,13 +664,15 @@ def get_taf_conditions_at_hour(taf_data: Optional[Dict[str, Any]], hour_start: d
             for wx_t in seg.get("sig_wx", []):
                 if wx_t not in active_sig_wx:
                     active_sig_wx.append(wx_t)
-            if seg["ceil_ft"] is not None:
-                worst_ceil = min(worst_ceil, seg["ceil_ft"])
+            if seg.get("has_cloud_info"):
+                worst_ceil = _merge_ceil(worst_ceil, seg["ceil_ft"])
             if seg["vis_info"]["effective_vis_m"] is not None:
                 worst_vis = min(worst_vis, seg["vis_info"]["effective_vis_m"])
             for r, val in seg["vis_info"]["rvr_by_rwy"].items():
                 worst_rvr_map[r] = min(worst_rvr_map.get(r, 999999), val)
             if seg["wind"][3] != "N/A":
+                if seg["wind"] not in active_winds:
+                    active_winds.append(seg["wind"])
                 cur_spd = worst_wind[2] or worst_wind[1] or 0
                 new_spd = seg["wind"][2] or seg["wind"][1] or 0
                 if new_spd > cur_spd:
@@ -603,6 +685,7 @@ def get_taf_conditions_at_hour(taf_data: Optional[Dict[str, Any]], hour_start: d
         "rvr_by_rwy": worst_rvr_map,
         "min_rvr_m": min(worst_rvr_map.values()) if worst_rvr_map else None,
         "wind": worst_wind,
+        "winds": active_winds if active_winds else [worst_wind],
         "sig_wx": active_sig_wx,
         "notes": " + ".join(active_notes),
     }
@@ -947,7 +1030,7 @@ def fetch_live_metar_taf(icaos: List[str]) -> Dict[str, Dict[str, Optional[str]]
             for blk in blocks:
                 flat = re.sub(r"\s+", " ", blk.strip())
                 for icao in icaos:
-                    if re.search(rf"\b{icao}\b", flat[:15]):
+                    if re.search(rf"\b{icao}\b", flat[:32]):
                         results[icao]["taf"] = flat
 
     with ThreadPoolExecutor(max_workers=2) as pool:

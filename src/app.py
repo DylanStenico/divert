@@ -258,7 +258,7 @@ class LiveDataCache:
             wx_cnt = self.airports_with_wx
 
         if last_dt is None:
-            if in_prog:
+            if in_prog or (last_err is None and failures == 0):
                 data_fresh = True
                 int_status = "INITIALIZING"
                 int_msg = "Download iniziale dati meteo in corso..."
@@ -374,7 +374,6 @@ _bg_lock = threading.Lock()
 
 def _background_poller() -> None:
     while True:
-        time.sleep(15)
         try:
             if CACHE.is_expired():
                 airports, _ = load_airports_from_excel(EXCEL_PATH)
@@ -384,6 +383,7 @@ def _background_poller() -> None:
                         broadcast_state_change()
         except Exception as e:
             log_verbose("POLLER_ERR", f"Errore nel thread poller: {e}")
+        time.sleep(15)
 
 
 def ensure_background_poller() -> None:
@@ -644,6 +644,28 @@ def _check_vis_ceil_threshold(
     }
 
 
+def _fmt_kt(val: Optional[float]) -> str:
+    if val is None:
+        return "N/D"
+    r = round(float(val), 1)
+    return f"{int(r)}" if abs(r - round(r)) < 1e-6 else f"{r:.1f}"
+
+
+def _calc_op_wind_kt(wspd: Optional[int], wgst: Optional[int]) -> Optional[float]:
+    """
+    Calcola il vento totale operativo in nodi:
+      vento teso + (vento gust - vento teso) / 2
+    Se non ci sono raffiche (o gust <= teso), restituisce il vento teso.
+    """
+    if wspd is None and wgst is None:
+        return None
+    if wspd is None:
+        return float(wgst)
+    if wgst is not None and wgst > wspd:
+        return float(wspd) + (float(wgst) - float(wspd)) / 2.0
+    return float(wspd)
+
+
 def _check_wind(
     src_name: str,
     wind_tuple: tuple,
@@ -655,7 +677,7 @@ def _check_wind(
     max_total_wind = MAX_TOTAL_WIND_NIGHT_KT if is_night else MAX_TOTAL_WIND_DAY_KT
     wdir, wspd, wgst, _ = wind_tuple
     wind_comp = compute_wind_components(wdir, wspd, wgst, rwy_str, var_mag)
-    eff_wind_kt = float(max(wspd or 0, wgst or 0)) if (wspd is not None or wgst is not None) else None
+    op_wind_kt = _calc_op_wind_kt(wspd, wgst)
 
     hwind_steady = wind_comp.get("headwind_kt")
     hwind_gust = None
@@ -675,44 +697,103 @@ def _check_wind(
 
     reasons = []
     wind_ok = True
+    # 1) Max 25 kt al traverso (raffiche comprese)
     if wind_comp["crosswind_gust_kt"] is not None and wind_comp["crosswind_gust_kt"] > max_xwind_kt:
         wind_ok = False
         reasons.append(f"{src_name} XW {wind_comp['crosswind_gust_kt']}kt > {max_xwind_kt:.0f}kt")
 
-    if eff_wind_kt is not None and eff_wind_kt > max_total_wind:
+    # 2) Max 25 kt totali operativi di notte / 35 kt totali operativi di giorno
+    if op_wind_kt is not None and op_wind_kt > max_total_wind:
         wind_ok = False
         period_lbl = "NIGHT" if is_night else "DAY"
-        reasons.append(f"{src_name} WIND {eff_wind_kt:.0f}kt > {max_total_wind:.0f}kt ({period_lbl})")
+        reasons.append(f"{src_name} WIND OP {_fmt_kt(op_wind_kt)}kt > {max_total_wind:.0f}kt ({period_lbl})")
 
+    # 3) Max 40 kt in faccia (HW) / max 20 kt in coda (TW), raffiche comprese
     if hwind_eff is not None:
         if hwind_eff > MAX_HEADWIND_KT:
             wind_ok = False
-            reasons.append(f"{src_name} HW/TW {hwind_eff:.1f}kt > HW {MAX_HEADWIND_KT:.0f}kt")
+            reasons.append(f"{src_name} HW {hwind_eff:.1f}kt > {MAX_HEADWIND_KT:.0f}kt")
         elif hwind_eff < -MAX_TAILWIND_KT:
             wind_ok = False
-            reasons.append(f"{src_name} HW/TW {abs(hwind_eff):.1f}kt > TW {MAX_TAILWIND_KT:.0f}kt")
+            reasons.append(f"{src_name} TW {abs(hwind_eff):.1f}kt > {MAX_TAILWIND_KT:.0f}kt")
 
     return {
         "ok": wind_ok,
         "reasons": reasons,
         "wind_comp": wind_comp,
-        "total_wind_kt": eff_wind_kt,
+        "total_wind_kt": round(op_wind_kt, 1) if op_wind_kt is not None else None,
+        "hwind_eff": hwind_eff,
         "rwy_wind_str": rwy_wind_str,
     }
 
 
-def _extract_metar_worst(metar_data: Dict[str, Any]) -> Tuple[int, Optional[int], Dict[str, int], Optional[int], tuple]:
+def _check_winds(
+    src_name: str,
+    wind_tuples: List[tuple],
+    rwy_str: Optional[str],
+    var_mag: str,
+    is_night: bool,
+    max_xwind_kt: float = DEFAULT_MAX_XWIND_KT,
+) -> Dict[str, Any]:
+    """
+    Valuta tutti i venti attivi nella fascia oraria (es. base + TEMPO/BECMG) sulla singola pista.
+    Se almeno uno viola uno dei limiti vento, ok=False (box procedura ROSSO).
+    """
+    valid_tuples = [w for w in wind_tuples if w and len(w) == 4 and w[3] != "N/A"]
+    if not valid_tuples:
+        return _check_wind(src_name, (None, None, None, "N/A"), rwy_str, var_mag, is_night, max_xwind_kt)
+
+    evals = [_check_wind(src_name, wt, rwy_str, var_mag, is_night, max_xwind_kt) for wt in valid_tuples]
+    all_ok = all(e["ok"] for e in evals)
+
+    combined_reasons: List[str] = []
+    for e in evals:
+        for r in e["reasons"]:
+            if r not in combined_reasons:
+                combined_reasons.append(r)
+
+    # Worst-case values for display
+    op_vals = [e["total_wind_kt"] for e in evals if e["total_wind_kt"] is not None]
+    worst_op_wind = max(op_vals) if op_vals else None
+
+    xw_evals = [e for e in evals if e["wind_comp"].get("crosswind_gust_kt") is not None]
+    best_wc = max(xw_evals, key=lambda e: e["wind_comp"]["crosswind_gust_kt"])["wind_comp"] if xw_evals else evals[0]["wind_comp"]
+
+    hw_evals = [e for e in evals if e["hwind_eff"] is not None]
+    if hw_evals:
+        worst_hw_e = max(hw_evals, key=lambda e: abs(e["hwind_eff"]))
+        rwy_wind_str = worst_hw_e["rwy_wind_str"]
+    else:
+        rwy_wind_str = "HW/TW: N/D"
+
+    return {
+        "ok": all_ok,
+        "reasons": combined_reasons,
+        "wind_comp": best_wc,
+        "total_wind_kt": worst_op_wind,
+        "rwy_wind_str": rwy_wind_str,
+    }
+
+
+def _extract_metar_worst(metar_data: Dict[str, Any]) -> Tuple[Optional[int], Optional[int], Dict[str, int], Optional[int], List[tuple]]:
     m_ceil = metar_data["ceil_ft"]
     if metar_data.get("trend_ceil_ft") is not None:
-        m_ceil = min(m_ceil, metar_data["trend_ceil_ft"])
+        m_ceil = min(m_ceil, metar_data["trend_ceil_ft"]) if m_ceil is not None else metar_data["trend_ceil_ft"]
     m_vis = metar_data["vis_info"]["effective_vis_m"]
-    if metar_data.get("trend_vis_m") is not None and m_vis is not None:
-        m_vis = min(m_vis, metar_data["trend_vis_m"])
+    if metar_data.get("trend_vis_m") is not None:
+        m_vis = min(m_vis, metar_data["trend_vis_m"]) if m_vis is not None else metar_data["trend_vis_m"]
     m_rvr_map = dict(metar_data["vis_info"]["rvr_by_rwy"])
     m_min_rvr = metar_data["vis_info"]["min_rvr_m"]
     if metar_data.get("trend_rvr_m") is not None:
         m_min_rvr = min(m_min_rvr, metar_data["trend_rvr_m"]) if m_min_rvr is not None else metar_data["trend_rvr_m"]
-    return m_ceil, m_vis, m_rvr_map, m_min_rvr, metar_data["wind"]
+    winds: List[tuple] = []
+    base_w = metar_data.get("wind")
+    if base_w and base_w[3] != "N/A":
+        winds.append(base_w)
+    for tw in metar_data.get("trend_winds") or []:
+        if tw and tw[3] != "N/A" and tw not in winds:
+            winds.append(tw)
+    return m_ceil, m_vis, m_rvr_map, m_min_rvr, winds
 
 
 def evaluate_pri0_sma15_at_slot(
@@ -827,8 +908,8 @@ def evaluate_procedure_at_slot(
             "req_type": req_type,
         }
 
-    def eval_source(src_name: str, ceil_ft: Optional[int], eff_vis_m: Optional[int], rvr_map: Dict[str, int], min_rvr: Optional[int], wind_tuple: tuple) -> Dict[str, Any]:
-        w_res = _check_wind(src_name, wind_tuple, proc["rwy"], proc["var_mag"], is_night, max_xwind_kt)
+    def eval_source(src_name: str, ceil_ft: Optional[int], eff_vis_m: Optional[int], rvr_map: Dict[str, int], min_rvr: Optional[int], wind_tuples: List[tuple]) -> Dict[str, Any]:
+        w_res = _check_winds(src_name, wind_tuples, proc["rwy"], proc["var_mag"], is_night, max_xwind_kt)
         g_res = _check_vis_ceil_threshold(src_name, ceil_ft, eff_vis_m, rvr_map, min_rvr, proc["rwy"], req_ceil_g, req_vis_g, req_type)
         green_ok = w_res["ok"] and g_res["ok"]
 
@@ -856,10 +937,11 @@ def evaluate_procedure_at_slot(
     metar_eval = None
     taf_eval = None
     if has_metar:
-        m_ceil, m_vis, m_rvr_map, m_min_rvr, m_wind = _extract_metar_worst(metar_data)
-        metar_eval = eval_source("METAR", m_ceil, m_vis, m_rvr_map, m_min_rvr, m_wind)
+        m_ceil, m_vis, m_rvr_map, m_min_rvr, m_winds = _extract_metar_worst(metar_data)
+        metar_eval = eval_source("METAR", m_ceil, m_vis, m_rvr_map, m_min_rvr, m_winds)
     if has_taf:
-        taf_eval = eval_source("TAF", taf_cond["ceil_ft"], taf_cond["effective_vis_m"], taf_cond["rvr_by_rwy"], taf_cond["min_rvr_m"], taf_cond["wind"])
+        t_winds = taf_cond.get("winds") or ([taf_cond["wind"]] if taf_cond.get("wind") else [])
+        taf_eval = eval_source("TAF", taf_cond["ceil_ft"], taf_cond["effective_vis_m"], taf_cond["rvr_by_rwy"], taf_cond["min_rvr_m"], t_winds)
 
     no_snow = len(active_snowtams) == 0
     all_green = no_snow and (metar_eval["green_ok"] if has_metar else True) and (taf_eval["green_ok"] if has_taf else True)
@@ -1187,7 +1269,7 @@ def build_full_assessment(force_download: bool = False) -> Dict[str, Any]:
                 if ev_cands:
                     best_w_ev = max(ev_cands, key=lambda e: e.get("total_wind_kt") or -1)
                     if best_w_ev.get("total_wind_kt") is not None:
-                        slot_wind_tot = f"{best_w_ev['total_wind_kt']:.0f} kt"
+                        slot_wind_tot = f"{_fmt_kt(best_w_ev['total_wind_kt'])} kt"
                     raw_hw = best_w_ev.get("rwy_wind_str") or "HW/TW: N/D"
                     slot_hw_tw = raw_hw.replace("HW/TW: ", "")
                     wc_h = best_w_ev.get("wind_comp") or {}
@@ -1266,7 +1348,10 @@ def build_full_assessment(force_download: bool = False) -> Dict[str, Any]:
         # Resume Ceiling Ora
         cur_ceiling_str = "N.A."
         if metar_data and not metar_data.get("is_stale"):
-            cur_ceiling_str = "CAVOK / NSC" if metar_data["ceil_ft"] >= 99999 else f"{metar_data['ceil_ft']} ft"
+            if metar_data["ceil_ft"] is None:
+                cur_ceiling_str = "N.D."
+            else:
+                cur_ceiling_str = "CAVOK / NSC" if metar_data["ceil_ft"] >= 99999 else f"{metar_data['ceil_ft']} ft"
         elif taf_data:
             taf0 = get_taf_conditions_at_hour(taf_data, slots[0][0], slots[0][1])
             if taf0 and taf0["ceil_ft"] is not None:
@@ -1310,7 +1395,7 @@ def build_full_assessment(force_download: bool = False) -> Dict[str, Any]:
                     cur_xwind_str = f"XW: {wc['crosswind_gust_kt']}kt"
                 cur_rwy_wind_str = src_ev.get("rwy_wind_str") or "HW/TW: N/D"
                 if src_ev.get("total_wind_kt") is not None:
-                    cur_tot_wind_str = f"WIND: {src_ev['total_wind_kt']:.0f}kt"
+                    cur_tot_wind_str = f"WIND: {_fmt_kt(src_ev['total_wind_kt'])}kt"
 
         evaluated_airports.append({
             "icao": icao,
@@ -1623,6 +1708,10 @@ def api_toggle_proc():
     audit_event("PROC_ATC_TOGGLE", f"ICAO={icao} | PROC={proc_key} | STATE={new_state}")
     broadcast_state_change()
     return jsonify(build_full_assessment(force_download=False))
+
+
+if os.environ.get("DIVERT_NO_AUTOBG") != "1":
+    ensure_background_poller()
 
 
 if __name__ == "__main__":
