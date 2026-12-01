@@ -69,10 +69,63 @@
       padding: 7px 14px;
       margin-bottom: 10px;
     }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+    }
+    .brand-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, rgba(14, 165, 233, 0.28), rgba(16, 185, 129, 0.18));
+      border: 1px solid rgba(56, 189, 248, 0.55);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 0 12px rgba(56, 189, 248, 0.22);
+      flex-shrink: 0;
+    }
+    .brand-text {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+    .brand-title-row {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
     .brand h1 {
-      font-size: 1rem;
-      letter-spacing: 0.4px;
-      color: #fff;
+      font-size: 1.15rem;
+      font-weight: 900;
+      letter-spacing: 2.2px;
+      background: linear-gradient(90deg, #ffffff 0%, #38bdf8 55%, #34d399 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      line-height: 1.1;
+    }
+    .brand-author {
+      font-size: 0.7rem;
+      font-weight: 700;
+      letter-spacing: 0.6px;
+      text-transform: uppercase;
+      color: #7dd3fc;
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      padding: 1px 7px;
+      border-radius: 999px;
+    }
+    .brand-subtitle {
+      font-family: "SFMono-Regular", Consolas, monospace;
+      font-size: 0.69rem;
+      color: #94a3b8;
+      letter-spacing: 0.35px;
+    }
+    .brand-subtitle .acr {
+      color: #38bdf8;
+      font-weight: 800;
     }
     .top-right {
       display: flex;
@@ -623,7 +676,27 @@
 
   <div class="topbar">
     <div class="brand">
-      <h1>D.I.V.E.R.T. <span style="font-weight:500;font-size:0.82rem;color:#94a3b8;">by Woody</span></h1>
+      <div class="brand-icon" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="9" stroke-opacity="0.45"/>
+          <circle cx="12" cy="12" r="4.5" stroke-opacity="0.7"/>
+          <line x1="12" y1="2" x2="12" y2="5"/>
+          <line x1="12" y1="19" x2="12" y2="22"/>
+          <line x1="2" y1="12" x2="5" y2="12"/>
+          <line x1="19" y1="12" x2="22" y2="12"/>
+          <path d="M12 12L17.5 6.5" stroke="#34d399" stroke-width="2.2"/>
+          <circle cx="12" cy="12" r="1.5" fill="#34d399" stroke="none"/>
+        </svg>
+      </div>
+      <div class="brand-text">
+        <div class="brand-title-row">
+          <h1>D.I.V.E.R.T.</h1>
+          <span class="brand-author">by Woody</span>
+        </div>
+        <div class="brand-subtitle">
+          <span class="acr">D</span>ynamic <span class="acr">I</span>FR <span class="acr">V</span>isibility &amp; <span class="acr">E</span>nvironmental <span class="acr">R</span>eal-<span class="acr">T</span>ime Tracker
+        </div>
+      </div>
     </div>
     <div class="top-right">
       <div class="info-chip">Auto-check: <strong>5m</strong> (<span id="nextRefreshCd">--</span>) &bull; Fetch: <span id="lastFetchTime">--</span></div>
