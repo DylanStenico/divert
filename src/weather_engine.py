@@ -5,10 +5,10 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
 from typing import Dict, List, Optional, Tuple, Any
 
-import ctypes
-from ctypes import wintypes
 import sys
-
+import ctypes
+if sys.platform.startswith("win"):
+    from ctypes import wintypes
 # ==============================================================================
 # RVR CONVERSION TABLE (ICAO Doc 9365 / EASA AIR-OPS CAT.OP.MPA.110)
 # ==============================================================================
