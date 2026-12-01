@@ -1,0 +1,4 @@
+{
+  "email": "stenicodylan@gmail.com",
+  "password": "heDRr!LtfCwF@3z"
+}

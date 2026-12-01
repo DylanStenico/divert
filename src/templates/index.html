@@ -1,0 +1,1289 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>D.I.V.E.R.T. by Woody</title>
+  <style>
+    :root {
+      --bg-main: #0b111e;
+      --bg-card: #131c2e;
+      --bg-card-alt: #182338;
+      --border: #26344e;
+      --text-main: #e6edf7;
+      --text-muted: #8b9bb4;
+      --green: #10b981;
+      --green-solid: #059669;
+      --green-bg: rgba(16, 185, 129, 0.18);
+      --yellow: #f59e0b;
+      --yellow-solid: #d97706;
+      --yellow-bg: rgba(245, 158, 11, 0.20);
+      --red: #ef4444;
+      --red-solid: #dc2626;
+      --red-bg: rgba(239, 68, 68, 0.18);
+      --dest-ok: #0ea5e9;
+      --dest-ok-solid: #0284c7;
+      --dest-ok-bg: rgba(14, 165, 233, 0.22);
+      --dest-warn: #a855f7;
+      --dest-warn-solid: #7c3aed;
+      --dest-warn-bg: rgba(168, 85, 247, 0.24);
+      --amber: #f59e0b;
+      --amber-bg: rgba(245, 158, 11, 0.18);
+      --accent: #38bdf8;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg-main);
+      color: var(--text-main);
+      line-height: 1.35;
+      padding: 10px 14px 24px;
+      transition: background 0.2s ease;
+    }
+    body.pri0-alert-red {
+      background: #2a090d;
+    }
+    body.pri0-alert-red .topbar,
+    body.pri0-alert-red .resume-card,
+    body.pri0-alert-red .detail-panel {
+      background: #350b11;
+      border-color: #ef4444;
+    }
+    body.pri0-alert-red .resume-card th,
+    body.pri0-alert-red .detail-panel th,
+    body.pri0-alert-red .resume-header {
+      color: #fecaca;
+    }
+
+    /* TOP BAR */
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 14px;
+      margin-bottom: 10px;
+    }
+    .brand h1 {
+      font-size: 1rem;
+      letter-spacing: 0.4px;
+      color: #fff;
+    }
+    .top-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .info-chip {
+      background: var(--bg-main);
+      border: 1px solid var(--border);
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 0.74rem;
+      color: #cbd5e1;
+    }
+    .info-chip strong { color: var(--accent); }
+    .best-badge {
+      background: var(--green-bg);
+      border: 1px solid var(--green);
+      color: #6ee7b7;
+      padding: 4px 11px;
+      border-radius: 6px;
+      font-weight: 800;
+      font-size: 0.8rem;
+    }
+    .best-badge.yellow {
+      background: var(--yellow-bg);
+      border-color: var(--yellow);
+      color: #fde68a;
+    }
+    .best-badge.none {
+      background: var(--red-bg);
+      border-color: var(--red);
+      color: #fca5a5;
+    }
+
+    .btn {
+      background: #0284c7;
+      color: #fff;
+      border: none;
+      padding: 5px 11px;
+      border-radius: 6px;
+      font-weight: 600;
+      font-size: 0.75rem;
+      cursor: pointer;
+    }
+    .btn:hover { background: #0369a1; }
+    .btn-secondary {
+      background: var(--bg-card-alt);
+      border: 1px solid var(--border);
+      color: var(--text-main);
+    }
+    .btn-secondary:hover { background: #22304a; }
+
+    /* COCKPIT CARD */
+    .resume-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 10px;
+      margin-bottom: 12px;
+    }
+    .resume-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 6px;
+      font-size: 0.75rem;
+      color: var(--text-muted);
+    }
+    .legend {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .legend-item { display: flex; align-items: center; gap: 5px; }
+    .dot { width: 11px; height: 11px; border-radius: 2px; display: inline-block; }
+
+    table.resume-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.75rem;
+    }
+    table.resume-table th {
+      text-align: left;
+      color: var(--text-muted);
+      font-weight: 700;
+      padding: 4px 6px;
+      border-bottom: 1px solid var(--border);
+      font-size: 0.71rem;
+      text-transform: uppercase;
+      letter-spacing: 0.3px;
+    }
+    table.resume-table td {
+      padding: 4px 6px;
+      border-bottom: 1px solid rgba(38, 52, 78, 0.45);
+      vertical-align: middle;
+      white-space: nowrap;
+    }
+    table.resume-table tr.apt-row {
+      cursor: pointer;
+      transition: background 0.12s;
+    }
+    table.resume-table tr.apt-row:hover {
+      background: rgba(56, 189, 248, 0.08);
+    }
+    table.resume-table tr.apt-row.selected {
+      background: rgba(56, 189, 248, 0.16);
+      outline: 1px solid var(--accent);
+    }
+
+    table.resume-table tr.apt-row.pri0-row {
+      background: rgba(14, 165, 233, 0.14);
+      border-top: 2px solid rgba(56, 189, 248, 0.65);
+      border-bottom: 2px solid rgba(56, 189, 248, 0.65);
+    }
+    table.resume-table tr.apt-row.pri0-row td {
+      padding-top: 7px;
+      padding-bottom: 7px;
+    }
+    table.resume-table tr.apt-row.pri0-row td:first-child {
+      border-left: 4px solid #38bdf8;
+    }
+    table.resume-table tr.cockpit-divider td {
+      padding: 6px 6px 3px;
+      background: var(--bg-main);
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      font-size: 0.68rem;
+      font-weight: 800;
+      letter-spacing: 0.8px;
+      color: var(--text-muted);
+      text-transform: uppercase;
+    }
+    table.resume-table tr.apt-row.pri0-row .icao-lbl {
+      font-size: 0.96rem;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+    .pri-tag {
+      background: #1e293b;
+      border: 1px solid #334155;
+      color: var(--accent);
+      font-weight: 800;
+      padding: 2px 7px;
+      border-radius: 4px;
+      font-size: 0.73rem;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 24px;
+    }
+    .pri-tag.pri0-base {
+      background: rgba(56, 189, 248, 0.22);
+      border: 1px solid #38bdf8;
+      color: #e0f2fe;
+      font-weight: 900;
+    }
+    .pri-tag.state-als {
+      background: var(--amber-bg);
+      border: 1px solid var(--amber);
+      color: #fcd34d;
+    }
+    .pri-tag.state-atc {
+      background: rgba(148, 163, 184, 0.28);
+      border: 1px solid #cbd5e1;
+      color: #f1f5f9;
+    }
+    .pri-tag.state-both {
+      background: linear-gradient(135deg, #f59e0b 0% 50%, #64748b 50% 100%);
+      border: 1px solid #fcd34d;
+      color: #ffffff;
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+    }
+
+    /* ICAO COLORED BY CURRENT STATUS (OK / YELLOW / NOT_OK) */
+    .icao-lbl {
+      font-weight: 900;
+      font-size: 0.9rem;
+      letter-spacing: 0.5px;
+      padding: 2px 7px;
+      border-radius: 4px;
+      display: inline-block;
+    }
+    .icao-lbl.ok {
+      color: #6ee7b7;
+      background: rgba(5, 150, 105, 0.25);
+      border: 1px solid #10b981;
+    }
+    .icao-lbl.yellow {
+      color: #fde68a;
+      background: rgba(217, 119, 6, 0.28);
+      border: 1px solid #f59e0b;
+    }
+    .icao-lbl.dest-ok {
+      color: #7dd3fc;
+      background: var(--dest-ok-bg);
+      border: 1px solid var(--dest-ok);
+    }
+    .icao-lbl.dest-warn {
+      color: #e9d5ff;
+      background: var(--dest-warn-bg);
+      border: 1px solid var(--dest-warn);
+    }
+    .icao-lbl.nok {
+      color: #fca5a5;
+      background: rgba(220, 38, 38, 0.28);
+      border: 1px solid #ef4444;
+    }
+
+    .pill {
+      padding: 2px 7px;
+      border-radius: 4px;
+      font-size: 0.7rem;
+      font-weight: 700;
+      display: inline-block;
+    }
+    .pill.ok { background: var(--green-bg); color: #34d399; border: 1px solid var(--green); }
+    .pill.nok { background: var(--red-bg); color: #f87171; border: 1px solid var(--red); }
+    .pill.stale { background: var(--amber-bg); color: #fcd34d; border: 1px solid var(--amber); }
+    .pill.nd { background: rgba(148, 163, 184, 0.12); color: #94a3b8; border: 1px solid #475569; }
+    .sigwx-tag {
+      display: inline-block;
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-size: 0.69rem;
+      font-weight: 800;
+      margin-right: 4px;
+      background: rgba(245, 158, 11, 0.22);
+      border: 1px solid #f59e0b;
+      color: #fde68a;
+    }
+    .sigwx-tag.now {
+      background: rgba(239, 68, 68, 0.26);
+      border: 1px solid #f87171;
+      color: #fecaca;
+    }
+
+    .als-mini-btn {
+      background: var(--bg-main);
+      border: 1px solid var(--border);
+      color: var(--text-main);
+      padding: 3px 8px;
+      border-radius: 4px;
+      font-size: 0.69rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .als-mini-btn.active {
+      border-color: var(--amber);
+      background: var(--amber-bg);
+      color: #fcd34d;
+    }
+
+    .mini-bar-24 {
+      display: grid;
+      grid-template-columns: repeat(24, minmax(18px, 1fr));
+      gap: 2px;
+      width: 100%;
+      min-width: 456px;
+    }
+    .r-cell {
+      height: 22px;
+      border-radius: 3px;
+      font-size: 0.68rem;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #ffffff;
+    }
+    .r-cell.OK { background: var(--green-solid); }
+    .r-cell.DEST_OK { background: var(--dest-ok-solid); }
+    .r-cell.DEST_WARN { background: var(--dest-warn-solid); color: #faf5ff; }
+    .r-cell.YELLOW { background: var(--yellow-solid); color: #fffbeb; }
+    .r-cell.NOT_OK { background: var(--red-solid); }
+    .r-cell.NO_DATA { background: #334155; color: #cbd5e1; }
+
+    /* DETAIL INSPECTOR PANEL */
+    .detail-panel {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+    .detail-top {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 10px;
+    }
+    .detail-title {
+      font-size: 1rem;
+      font-weight: 800;
+      color: #fff;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+    }
+    .until-chip {
+      padding: 2px 8px;
+      border-radius: 5px;
+      font-size: 0.72rem;
+      font-weight: 800;
+      display: inline-block;
+    }
+    .until-chip.ok {
+      background: var(--green-solid);
+      color: #fff;
+      border: 1px solid #34d399;
+    }
+    .until-chip.yellow {
+      background: var(--yellow-solid);
+      color: #fff;
+      border: 1px solid #fcd34d;
+    }
+    .until-chip.dest-ok {
+      background: var(--dest-ok-solid);
+      color: #fff;
+      border: 1px solid #38bdf8;
+    }
+    .until-chip.dest-warn {
+      background: var(--dest-warn-solid);
+      color: #fff;
+      border: 1px solid #c084fc;
+    }
+    .until-chip.nok {
+      background: var(--red-solid);
+      color: #fff;
+      border: 1px solid #f87171;
+    }
+    .meta-badge {
+      background: #1e293b;
+      border: 1px solid #334155;
+      color: #e2e8f0;
+      padding: 2px 8px;
+      border-radius: 5px;
+      font-size: 0.72rem;
+      font-weight: 700;
+    }
+    .wind-badge {
+      background: rgba(56, 189, 248, 0.14);
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      color: #7dd3fc;
+      padding: 2px 8px;
+      border-radius: 5px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      font-family: monospace;
+    }
+    .raw-box {
+      background: #0e1626;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 8px 12px;
+      font-family: "SFMono-Regular", Consolas, monospace;
+      font-size: 0.75rem;
+      color: #cbd5e1;
+      margin-bottom: 10px;
+      display: grid;
+      gap: 4px;
+    }
+    .raw-box strong { color: var(--accent); }
+
+    .big-timeline {
+      display: grid;
+      grid-template-columns: repeat(24, 1fr);
+      gap: 3px;
+      margin-bottom: 14px;
+    }
+    .bt-cell {
+      height: 36px;
+      border-radius: 4px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.78rem;
+      font-weight: 800;
+      cursor: help;
+      color: #ffffff;
+    }
+    .bt-cell.OK { background: var(--green-solid); }
+    .bt-cell.DEST_OK { background: var(--dest-ok-solid); }
+    .bt-cell.DEST_WARN { background: var(--dest-warn-solid); color: #faf5ff; }
+    .bt-cell.YELLOW { background: var(--yellow-solid); color: #fffbeb; }
+    .bt-cell.NOT_OK { background: var(--red-solid); }
+    .bt-cell.NO_DATA { background: #334155; color: #cbd5e1; }
+
+    table.proc-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.77rem;
+    }
+    table.proc-table th {
+      text-align: left;
+      color: var(--text-muted);
+      padding: 6px;
+      border-bottom: 1px solid var(--border);
+      font-size: 0.72rem;
+      text-transform: uppercase;
+    }
+    table.proc-table tr.proc-row {
+      cursor: pointer;
+      transition: background 0.12s, opacity 0.12s;
+    }
+    table.proc-table tr.proc-row:hover {
+      background: rgba(56, 189, 248, 0.08);
+    }
+    table.proc-table tr.proc-row.atc-off {
+      opacity: 0.45;
+      background: rgba(148, 163, 184, 0.08);
+      text-decoration: line-through;
+    }
+    .atc-off-tag {
+      background: rgba(148, 163, 184, 0.22);
+      border: 1px solid #94a3b8;
+      color: #e2e8f0;
+      padding: 2px 7px;
+      border-radius: 4px;
+      font-size: 0.68rem;
+      font-weight: 800;
+      display: inline-block;
+      text-decoration: none;
+    }
+    table.proc-table td {
+      padding: 6px 8px;
+      border-bottom: 1px solid rgba(38, 52, 78, 0.45);
+      vertical-align: middle;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .proc-bar-24 {
+      display: grid;
+      grid-template-columns: repeat(24, minmax(18px, 1fr));
+      gap: 2px;
+      min-width: 456px;
+    }
+    .p-cell {
+      height: 22px;
+      border-radius: 3px;
+      font-size: 0.68rem;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #ffffff;
+      cursor: help;
+    }
+    .p-cell.OK { background: var(--green-solid); }
+    .p-cell.DEST_OK { background: var(--dest-ok-solid); }
+    .p-cell.YELLOW { background: var(--yellow-solid); color: #fffbeb; }
+    .p-cell.NOT_OK { background: var(--red-solid); }
+    .p-cell.NO_DATA { background: #475569; color: #cbd5e1; }
+
+    .override-box {
+      display: none;
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+    }
+    .override-box.open { display: block; }
+    .override-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 8px;
+      margin-top: 6px;
+    }
+    .override-grid textarea {
+      width: 100%;
+      height: 52px;
+      background: var(--bg-main);
+      border: 1px solid var(--border);
+      color: #fff;
+      font-family: monospace;
+      font-size: 0.74rem;
+      padding: 5px;
+      border-radius: 5px;
+    }
+
+    #tooltip {
+      position: fixed;
+      display: none;
+      background: #0f172a;
+      border: 1px solid var(--accent);
+      color: #f8fafc;
+      padding: 9px 12px;
+      border-radius: 8px;
+      font-size: 0.75rem;
+      min-width: 270px;
+      max-width: 390px;
+      z-index: 9999;
+      pointer-events: none;
+      box-shadow: 0 10px 26px rgba(0,0,0,0.72);
+    }
+    .tip-hdr {
+      font-weight: 800;
+      font-size: 0.78rem;
+      color: #38bdf8;
+      border-bottom: 1px solid #26344e;
+      padding-bottom: 4px;
+      margin-bottom: 6px;
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .tip-grid {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 3px 12px;
+      font-family: "SFMono-Regular", Consolas, monospace;
+      font-size: 0.73rem;
+      margin-bottom: 6px;
+    }
+    .tip-lbl { color: #94a3b8; font-weight: 600; }
+    .tip-val { color: #f8fafc; font-weight: 700; text-align: right; }
+    .tip-cond {
+      border-top: 1px solid #26344e;
+      padding-top: 6px;
+      margin-top: 4px;
+      font-size: 0.73rem;
+    }
+    .tip-cond-badge {
+      display: inline-block;
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-weight: 800;
+      font-size: 0.7rem;
+      margin-bottom: 3px;
+    }
+    .tip-cond-badge.OK { background: #059669; color: #fff; }
+    .tip-cond-badge.DEST_OK { background: #0284c7; color: #fff; }
+    .tip-cond-badge.DEST_WARN { background: #7c3aed; color: #fff; }
+    .tip-cond-badge.YELLOW { background: #d97706; color: #fff; }
+    .tip-cond-badge.NOT_OK { background: #dc2626; color: #fff; }
+    .tip-cond-badge.NO_DATA { background: #475569; color: #e2e8f0; }
+    .tip-reason { color: #cbd5e1; line-height: 1.3; }
+  </style>
+</head>
+<body>
+
+  <div class="topbar">
+    <div class="brand">
+      <h1>D.I.V.E.R.T. <span style="font-weight:500;font-size:0.82rem;color:#94a3b8;">by Woody</span></h1>
+    </div>
+    <div class="top-right">
+      <div class="info-chip">Auto-check: <strong>5m</strong> (<span id="nextRefreshCd">--</span>) &bull; Fetch: <span id="lastFetchTime">--</span></div>
+      <button class="btn" onclick="fetchAssessment(true)">🔄 Forza Download</button>
+      <div id="bestAltBadge" class="best-badge">Caricamento...</div>
+    </div>
+  </div>
+
+  <!-- COCKPIT TABLE -->
+  <div class="resume-card">
+    <div class="resume-header">
+      <span><strong>COCKPIT</strong></span>
+      <div class="legend" style="gap:10px;align-items:center;">
+        <span style="color:#7dd3fc;font-weight:700;font-size:0.71rem;">DEST (PRI 0):</span>
+        <div class="legend-item"><span class="dot" style="background:#0284c7;"></span> Land + SMA 15</div>
+        <div class="legend-item"><span class="dot" style="background:#7c3aed;"></span> Solo Land (No SMA 15)</div>
+        <span style="color:#475569;">|</span>
+        <div class="legend-item"><span class="dot" style="background:#dc2626;"></span> Non Agibile / SNOWTAM</div>
+        <div class="legend-item"><span class="dot" style="background:#334155;"></span> No Data</div>
+      </div>
+    </div>
+
+    <div style="overflow-x:auto;">
+      <table class="resume-table">
+        <thead>
+          <tr>
+            <th>PRI</th>
+            <th>ICAO</th>
+            <th>METAR</th>
+            <th>TAF</th>
+            <th>CEILING ORA</th>
+            <th>VISIBILITÀ ORA</th>
+            <th>SNOWTAM</th>
+            <th>SIG WX</th>
+            <th>PROFILO 24H (Z)</th>
+          </tr>
+        </thead>
+        <tbody id="resumeTbody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- DETAILED INSPECTOR FOR SELECTED AIRPORT -->
+  <div class="detail-panel" id="detailPanel"></div>
+  <div id="tooltip"></div>
+
+  <script>
+    let latestData = null;
+    let selectedIcao = null;
+    let currentStateVersion = 0;
+    let nextRefreshSec = 300;
+
+    function applyServerData(data) {
+      console.log("[DASHBOARD] Dati ricevuti:", data);
+      latestData = data;
+      if (typeof data.state_version === "number") {
+        currentStateVersion = data.state_version;
+      }
+      if (!selectedIcao && data.airports && data.airports.length > 0) {
+        selectedIcao = data.airports[0].icao;
+      }
+      renderAll(data);
+    }
+
+    async function postAction(url, bodyObj) {
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(bodyObj || {})
+        });
+        const data = await res.json();
+        applyServerData(data);
+      } catch (err) {
+        document.getElementById("lastFetchTime").textContent = "Errore: " + err;
+      }
+    }
+
+    function toggleProcedureAtc(icao, procKey) {
+      postAction("/api/toggle_proc", { icao: icao, proc_key: procKey });
+    }
+
+    function selectAirport(icao) {
+      selectedIcao = icao;
+      if (latestData) renderAll(latestData);
+    }
+
+    function toggleAirportAls(e, icao) {
+      if (e) e.stopPropagation();
+      postAction("/api/toggle_als", { icao: icao });
+    }
+
+    function toggleOverridePanel(icao) {
+      const el = document.getElementById("ovr-" + icao);
+      if (el) el.classList.toggle("open");
+    }
+
+    function saveOverrideAndRefresh(icao) {
+      postAction("/api/set_override", {
+        icao: icao,
+        metar: document.getElementById("ovr-metar-" + icao).value,
+        taf: document.getElementById("ovr-taf-" + icao).value,
+        snowtam: document.getElementById("ovr-snowtam-" + icao).value
+      });
+    }
+
+    function clearOverrideAndRefresh(icao) {
+      postAction("/api/clear_override", { icao: icao });
+    }
+
+    // Real-time Server-Sent Events (SSE) listener for instant sync across all connected PCs
+    function initRealtimeSync() {
+      if (!window.EventSource) return;
+      const evtSource = new EventSource("/api/events");
+      evtSource.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data);
+          if (typeof msg.version === "number" && msg.version !== currentStateVersion) {
+            fetchAssessment(false);
+          }
+        } catch (e) {}
+      };
+    }
+
+    function escapeHtmlAttr(str) {
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/\n/g, "&#10;");
+    }
+
+    function escapeHtmlText(str) {
+      return String(str ?? "N/D")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function buildSchematicTooltipHtml(obj) {
+      const rows = [
+        ["Ceiling", obj.ceil],
+        ["Visibilità / RVR", obj.vis],
+        ["Vento Totale", obj.wind],
+        ["Vento Allineato (HW/TW)", obj.hwtw],
+        ["Vento al Traverso (XW)", obj.xw],
+      ];
+      if (obj.sigwx) {
+        rows.push(["SIG WX", obj.sigwx]);
+      }
+      if (obj.minima) {
+        rows.push(["Minime", obj.minima]);
+      }
+      const gridHtml = rows.map(([k, v]) =>
+        `<div class="tip-lbl">${escapeHtmlText(k)}</div><div class="tip-val">${escapeHtmlText(v)}</div>`
+      ).join("");
+
+      return `
+        <div class="tip-hdr">
+          <span>${escapeHtmlText(obj.title)}</span>
+          <span style="color:#94a3b8;font-weight:600;">${escapeHtmlText(obj.sub)}</span>
+        </div>
+        <div class="tip-grid">${gridHtml}</div>
+        <div class="tip-cond">
+          <span class="tip-cond-badge ${escapeHtmlText(obj.badgeCls)}">${escapeHtmlText(obj.condLabel)}</span>
+          <div class="tip-reason">${escapeHtmlText(obj.condReason)}</div>
+        </div>
+      `;
+    }
+
+    const tooltipEl = document.getElementById("tooltip");
+    function showTip(e, rawAttr) {
+      try {
+        const obj = JSON.parse(rawAttr);
+        tooltipEl.innerHTML = buildSchematicTooltipHtml(obj);
+      } catch (err) {
+        tooltipEl.textContent = rawAttr;
+      }
+      tooltipEl.style.display = "block";
+      moveTip(e);
+    }
+    function moveTip(e) {
+      const w = tooltipEl.offsetWidth || 320;
+      const h = tooltipEl.offsetHeight || 190;
+      const x = Math.min(window.innerWidth - w - 12, e.clientX + 14);
+      const y = Math.min(window.innerHeight - h - 12, e.clientY + 14);
+      tooltipEl.style.left = Math.max(8, x) + "px";
+      tooltipEl.style.top = Math.max(8, y) + "px";
+    }
+    function hideTip() {
+      tooltipEl.style.display = "none";
+    }
+
+    document.addEventListener("mouseover", (e) => {
+      const target = e.target.closest("[data-tip]");
+      if (target) {
+        showTip(e, target.getAttribute("data-tip"));
+      }
+    });
+    document.addEventListener("mousemove", (e) => {
+      if (tooltipEl.style.display === "block") {
+        moveTip(e);
+      }
+    });
+    document.addEventListener("mouseout", (e) => {
+      const target = e.target.closest("[data-tip]");
+      if (target) {
+        hideTip();
+      }
+    });
+
+    async function fetchAssessment(forceDownload = false) {
+      if (forceDownload) {
+        document.getElementById("lastFetchTime").textContent = "Download...";
+      }
+      try {
+        const res = await fetch("/api/status", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ force_download: forceDownload })
+        });
+        const data = await res.json();
+        applyServerData(data);
+      } catch (err) {
+        document.getElementById("lastFetchTime").textContent = "Errore: " + err;
+      }
+    }
+
+    function formatCountdown(sec) {
+      const s = Math.max(0, Math.floor(sec));
+      const m = Math.floor(s / 60);
+      const rem = s % 60;
+      return `${m}:${String(rem).padStart(2, "0")}`;
+    }
+
+    setInterval(() => {
+      if (nextRefreshSec > 0) {
+        nextRefreshSec -= 1;
+        document.getElementById("nextRefreshCd").textContent = formatCountdown(nextRefreshSec);
+      } else {
+        fetchAssessment(false);
+      }
+    }, 1000);
+
+    function reqTypeLabel(reqType, reqVisM) {
+      if (reqType === "R") {
+        return (typeof reqVisM === "number" && reqVisM < 800) ? "RVR (VIS 800m)" : "RVR";
+      }
+      return "VIS";
+    }
+
+    function statusToCls(status, isPriZero) {
+      if (isPriZero) {
+        if (status === "OK") return "dest-ok";
+        if (status === "YELLOW") return "dest-warn";
+        return "nok";
+      }
+      if (status === "OK") return "ok";
+      if (status === "YELLOW") return "yellow";
+      return "nok";
+    }
+
+    function cellStatusClass(status, isPriZero) {
+      if (isPriZero) {
+        if (status === "OK") return "DEST_OK";
+        if (status === "YELLOW") return "DEST_WARN";
+      }
+      return status;
+    }
+
+    function renderAll(data) {
+      if (data.pri_zero_not_ok) {
+        document.body.classList.add("pri0-alert-red");
+      } else {
+        document.body.classList.remove("pri0-alert-red");
+      }
+
+      document.getElementById("lastFetchTime").textContent = data.last_internet_fetch_utc || data.generated_at_utc;
+      nextRefreshSec = data.next_refresh_in_sec ?? 300;
+      document.getElementById("nextRefreshCd").textContent = formatCountdown(nextRefreshSec);
+
+      const badge = document.getElementById("bestAltBadge");
+      if (data.recommended_alt_status === "GREEN") {
+        badge.className = "best-badge";
+        badge.textContent = "RECOMMENDED ALT: " + data.best_alternate_now;
+      } else if (data.recommended_alt_status === "YELLOW") {
+        badge.className = "best-badge yellow";
+        badge.textContent = "RECOMMENDED ALT (SMA 15): " + data.best_alternate_now;
+      } else {
+        badge.className = "best-badge none";
+        badge.textContent = "RECOMMENDED ALT: NESSUNO";
+      }
+
+      const tbody = document.getElementById("resumeTbody");
+      tbody.innerHTML = "";
+
+      if (!data.airports || data.airports.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="9" style="padding:14px;color:#fca5a5;font-weight:700;">⚠️ Nessun aeroporto caricato dal file Excel (${data.excel_path || "N/D"}). Controlla il terminale Python e verifica che nella cartella sia presente 'LUT ALT DESIG. v1.1.xlsx'.</td></tr>`;
+        document.getElementById("detailPanel").innerHTML = "";
+        return;
+      }
+
+      data.airports.forEach(apt => {
+        const isSelected = apt.icao === selectedIcao;
+        const isAlsOut = !!apt.als_out;
+
+        let metarCellHtml = `<span class="pill nd">N.A.</span>`;
+        if (apt.metar) {
+          const shortTime = `${apt.metar.obs_time_str.slice(0,5)} ${apt.metar.obs_time_str.slice(11)} (${apt.metar.age_min}m)`;
+          metarCellHtml = apt.metar.is_stale
+            ? `<span class="pill stale">${shortTime}</span>`
+            : `<span style="color:#cbd5e1;font-size:0.72rem;">${shortTime}</span>`;
+        }
+
+        let tafCellHtml = `<span class="pill nd">N.A.</span>`;
+        if (apt.taf && apt.taf.issue_time_str && apt.taf.issue_time_str !== "N/A") {
+          const tafShort = `${apt.taf.issue_time_str.slice(0,5)} ${apt.taf.issue_time_str.slice(11)}`;
+          tafCellHtml = apt.taf.is_stale
+            ? `<span class="pill stale">${tafShort}</span>`
+            : `<span style="color:#cbd5e1;font-size:0.72rem;">${tafShort}</span>`;
+        }
+
+        let snowCellHtml = `<span class="pill nd">N.D.</span>`;
+        if (apt.snowtam_ui_state === "CRITICO") {
+          snowCellHtml = `<span class="pill nok">CRITICO</span>`;
+        } else if (apt.snowtam_ui_state === "OK") {
+          snowCellHtml = `<span class="pill ok">OK</span>`;
+        }
+
+        let sigWxCellHtml = `<span style="color:#64748b;">—</span>`;
+        if (apt.sig_wx_events && apt.sig_wx_events.length > 0) {
+          sigWxCellHtml = apt.sig_wx_events.map(ev => {
+            const cls = ev.when === "ORA" ? "sigwx-tag now" : "sigwx-tag";
+            return `<span class="${cls}">${ev.wx} (${ev.when})</span>`;
+          }).join("");
+        }
+
+        let bar24 = "";
+        apt.apt_slots.forEach(s => {
+          const cls = cellStatusClass(s.status, apt.is_pri_zero);
+          const tipObj = {
+            title: `${apt.icao} — ${s.day_label} ${s.hour_label}Z`,
+            sub: s.coverage || "N.A.",
+            ceil: s.ceil_str || "N.A.",
+            vis: s.vis_str || "N.A.",
+            wind: s.wind_tot || "N/D",
+            hwtw: s.hw_tw || "N/D",
+            xw: s.xw || "N/D",
+            sigwx: (s.sig_wx && s.sig_wx.length) ? s.sig_wx.join(", ") : "",
+            badgeCls: cls,
+            condLabel: s.cond_label || s.status,
+            condReason: s.cond_reason || s.summary || ""
+          };
+          bar24 += `<div class="r-cell ${cls}" data-tip="${escapeHtmlAttr(JSON.stringify(tipObj))}">${s.hour_label.slice(0,2)}</div>`;
+        });
+
+        const icaoCls = "icao-lbl " + statusToCls(apt.current_status, apt.is_pri_zero);
+
+        const hasAtcOff = Array.isArray(apt.disabled_procs) && apt.disabled_procs.length > 0;
+        let priStateClass = apt.is_pri_zero ? "pri-tag pri0-base" : "pri-tag";
+        let priTip = `Priorità ${apt.priority_label}`;
+        if (isAlsOut && hasAtcOff) {
+          priStateClass = "pri-tag state-both";
+          priTip = "ALS OUT attivo + Procedure ATC disattivate";
+        } else if (isAlsOut) {
+          priStateClass = "pri-tag state-als";
+          priTip = "ALS OUT attivo";
+        } else if (hasAtcOff) {
+          priStateClass = "pri-tag state-atc";
+          priTip = `Procedure disattivate ATC: ${apt.disabled_procs.join(", ")}`;
+        }
+
+        const tr = document.createElement("tr");
+        tr.className = "apt-row" + (apt.is_pri_zero ? " pri0-row" : "") + (isSelected ? " selected" : "");
+        tr.onclick = () => selectAirport(apt.icao);
+        tr.innerHTML = `
+          <td><span class="${priStateClass}" title="${priTip}">${apt.priority_label}</span></td>
+          <td><span class="${icaoCls}">${apt.icao}</span></td>
+          <td>${metarCellHtml}</td>
+          <td>${tafCellHtml}</td>
+          <td style="font-family:monospace;font-size:0.74rem;font-weight:700;">${apt.cur_ceiling_str}</td>
+          <td style="font-family:monospace;font-size:0.74rem;font-weight:700;">${apt.cur_vis_str}</td>
+          <td>${snowCellHtml}</td>
+          <td>${sigWxCellHtml}</td>
+          <td><div class="mini-bar-24">${bar24}</div></td>
+        `;
+        tbody.appendChild(tr);
+
+        if (apt.is_pri_zero) {
+          const divTr = document.createElement("tr");
+          divTr.className = "cockpit-divider";
+          divTr.innerHTML = `<td colspan="9">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+              <span>ALTERNATI (IN ORDINE DI PRIORITÀ)</span>
+              <div class="legend" style="gap:12px;align-items:center;font-weight:600;text-transform:none;letter-spacing:0;">
+                <span style="color:#6ee7b7;font-weight:700;font-size:0.71rem;">ALT (PRI &gt; 0):</span>
+                <div class="legend-item"><span class="dot" style="background:#059669;"></span> SMA 30 (1 Alt)</div>
+                <div class="legend-item"><span class="dot" style="background:#d97706;"></span> SMA 15 (2 Alt)</div>
+              </div>
+            </div>
+          </td>`;
+          tbody.appendChild(divTr);
+        }
+      });
+
+      const activeApt = data.airports.find(a => a.icao === selectedIcao) || data.airports[0];
+      if (activeApt) renderDetailPanel(activeApt, data);
+    }
+
+    function renderDetailPanel(apt, data) {
+      const panel = document.getElementById("detailPanel");
+      const isAlsOut = !!apt.als_out;
+      const hasSnow = apt.snowtam_alerts && apt.snowtam_alerts.length > 0;
+
+      let snowLine = hasSnow
+        ? `<div style="color:#fca5a5;font-weight:700;"><strong>SNOWTAM:</strong> ${apt.snowtam_alerts.map(s => `${s.reasons.join(", ")} (${s.valid_str})`).join(" | ")}</div>`
+        : `<div style="color:var(--text-muted);"><strong>SNOWTAM:</strong> ${apt.snowtam_ui_state === "OK" ? "OK (Nessuna contaminazione critica)" : "N.D. (" + apt.snowtam_note + ")"}</div>`;
+
+      let sigWxLine = "";
+      if (apt.sig_wx_events && apt.sig_wx_events.length > 0) {
+        const itemsHtml = apt.sig_wx_events.map(ev => {
+          const cls = ev.when === "ORA" ? "sigwx-tag now" : "sigwx-tag";
+          return `<span class="${cls}">${ev.wx} (${ev.when})</span>`;
+        }).join(" ");
+        sigWxLine = `<div style="margin-top:2px;"><strong>SIG WX (FZ/TS/SN/PL/GR/GS):</strong> ${itemsHtml}</div>`;
+      }
+
+      let bigBar = "";
+      apt.apt_slots.forEach(s => {
+        const cls = cellStatusClass(s.status, apt.is_pri_zero);
+        const tipObj = {
+          title: `${apt.icao} — ${s.day_label} ${s.hour_label}Z`,
+          sub: s.coverage || "N.A.",
+          ceil: s.ceil_str || "N.A.",
+          vis: s.vis_str || "N.A.",
+          wind: s.wind_tot || "N/D",
+          hwtw: s.hw_tw || "N/D",
+          xw: s.xw || "N/D",
+          sigwx: (s.sig_wx && s.sig_wx.length) ? s.sig_wx.join(", ") : "",
+          badgeCls: cls,
+          condLabel: s.cond_label || s.status,
+          condReason: s.cond_reason || s.summary || ""
+        };
+        bigBar += `
+          <div class="bt-cell ${cls}" data-tip="${escapeHtmlAttr(JSON.stringify(tipObj))}">
+            <span>${s.hour_label.slice(0,2)}</span>
+          </div>`;
+      });
+
+      let procRows = "";
+      apt.procedures.forEach(p => {
+        const isOff = !!p.atc_disabled;
+        const cur = p.slots[0];
+
+        let minCeilHtml = "";
+        let minVisHtml = "";
+        if (apt.is_pri_zero) {
+          const reqVisLand = isAlsOut ? p.min_vis_als_out_m : p.min_vis_m;
+          const reqKindLand = reqTypeLabel(p.req_type, reqVisLand);
+          minCeilHtml = `<strong>${p.min_ceil_ft} ft</strong>`;
+          minVisHtml = `<strong>${reqVisLand} m</strong> <span style="color:var(--accent);font-size:0.7rem;font-weight:700;">${reqKindLand}</span>`;
+        } else {
+          const c30 = p.sma30_ceil_ft ?? p.min_ceil_ft;
+          const v30 = (isAlsOut ? p.sma30_vis_als_out_m : p.sma30_vis_m) ?? p.min_vis_m;
+          const c15 = p.sma15_ceil_ft ?? c30;
+          const v15 = (isAlsOut ? p.sma15_vis_als_out_m : p.sma15_vis_m) ?? v30;
+          const kind30 = reqTypeLabel(p.req_type, v30);
+          const kind15 = reqTypeLabel(p.req_type, v15);
+          minCeilHtml = `<span style="color:#6ee7b7;font-weight:700;">SMA30: ${c30} ft</span><br><span style="color:#fde68a;font-weight:700;">SMA15: ${c15} ft</span>`;
+          minVisHtml = `<span style="color:#6ee7b7;font-weight:700;">SMA30: ${v30} m</span> <span style="color:var(--accent);font-size:0.68rem;font-weight:700;">${kind30}</span><br><span style="color:#fde68a;font-weight:700;">SMA15: ${v15} m</span> <span style="color:var(--accent);font-size:0.68rem;font-weight:700;">${kind15}</span>`;
+        }
+
+        let ceilOraParts = [];
+        let visOraParts = [];
+        if (cur) {
+          if (cur.metar_eval) {
+            const cVal = cur.metar_eval.ceil_ft >= 99999 ? "CAVOK/NSC" : `${cur.metar_eval.ceil_ft} ft`;
+            ceilOraParts.push(`METAR: ${cVal}`);
+            visOraParts.push(`METAR: ${cur.metar_eval.vis_metric_kind} ${cur.metar_eval.avail_vis_or_rvr} m`);
+          }
+          if (cur.taf_eval) {
+            const cValT = cur.taf_eval.ceil_ft >= 99999 ? "CAVOK/NSC" : `${cur.taf_eval.ceil_ft} ft`;
+            ceilOraParts.push(`TAF: ${cValT}`);
+            visOraParts.push(`TAF: ${cur.taf_eval.vis_metric_kind} ${cur.taf_eval.avail_vis_or_rvr} m`);
+          }
+        }
+        const ceilOraHtml = ceilOraParts.length ? ceilOraParts.join("<br>") : "N.A.";
+        const visOraHtml = visOraParts.length ? visOraParts.join("<br>") : "N.A.";
+
+        let pBar = "";
+        p.slots.forEach(ps => {
+          const cls = cellStatusClass(ps.status, apt.is_pri_zero);
+          const evs = [ps.metar_eval, ps.taf_eval].filter(Boolean);
+
+          // Worst-case ceiling, vis, and wind across METAR & TAF for this procedure slot
+          let ceilVal = "N.A.";
+          let visVal = "N.A.";
+          let windVal = "N/D";
+          let hwtwVal = "N/D";
+          let xwVal = "N/D";
+
+          if (evs.length) {
+            const cNums = evs.map(e => e.ceil_ft).filter(v => typeof v === "number");
+            if (cNums.length) {
+              const minC = Math.min(...cNums);
+              ceilVal = minC >= 99999 ? "CAVOK/NSC" : `${minC} ft`;
+            }
+            const vEvs = evs.filter(e => typeof e.avail_vis_or_rvr === "number");
+            if (vEvs.length) {
+              const minV = vEvs.reduce((a, b) => a.avail_vis_or_rvr <= b.avail_vis_or_rvr ? a : b);
+              visVal = `${minV.vis_metric_kind} ${minV.avail_vis_or_rvr} m`;
+            }
+            const maxW = evs.reduce((a, b) => (a.total_wind_kt ?? -1) >= (b.total_wind_kt ?? -1) ? a : b);
+            if (maxW.total_wind_kt !== null && maxW.total_wind_kt !== undefined) {
+              windVal = `${Math.round(maxW.total_wind_kt)} kt`;
+            }
+            if (maxW.rwy_wind_str) {
+              hwtwVal = maxW.rwy_wind_str.replace("HW/TW: ", "");
+            }
+            if (maxW.wind_comp && maxW.wind_comp.crosswind_gust_kt !== null && maxW.wind_comp.crosswind_gust_kt !== undefined) {
+              xwVal = `${maxW.wind_comp.crosswind_gust_kt} kt`;
+            }
+          }
+
+          let condLabel = ps.status;
+          let condReason = "";
+          if (ps.status === "NO_DATA") {
+            condLabel = "NO DATA";
+            condReason = "Nessun dato METAR/TAF per questa fascia oraria";
+          } else if (apt.is_pri_zero) {
+            if (ps.status === "OK") {
+              condLabel = "ATTERRABILE";
+              condReason = `Sopra minime di atterraggio (${ps.req_ceil_green} ft / ${ps.req_vis_green} m) e limiti vento`;
+            } else {
+              condLabel = "NON ATTERRABILE";
+              condReason = (ps.reasons && ps.reasons.length) ? ps.reasons.join(" ; ") : "Sotto minime di atterraggio";
+            }
+          } else {
+            if (ps.status === "OK") {
+              condLabel = "SMA 30 OK";
+              condReason = `Sopra minime SMA 30 (${ps.req_ceil_green} ft / ${ps.req_vis_green} m) e limiti vento`;
+            } else if (ps.status === "YELLOW") {
+              condLabel = "SMA 15 OK";
+              condReason = (ps.reasons && ps.reasons.length)
+                ? `Soddisfa SMA 15, ma sotto SMA 30: ${ps.reasons.join(" ; ")}`
+                : "Soddisfa SMA 15, sotto SMA 30";
+            } else {
+              condLabel = "NON AGIBILE";
+              condReason = (ps.reasons && ps.reasons.length) ? ps.reasons.join(" ; ") : "Sotto minime SMA 15";
+            }
+          }
+
+          const tipObj = {
+            title: `${apt.icao} RWY ${p.rwy} ${p.approach} — ${ps.day_label} ${ps.hour_label}Z`,
+            sub: ps.coverage || "N.A.",
+            ceil: ceilVal,
+            vis: visVal,
+            wind: windVal,
+            hwtw: hwtwVal,
+            xw: xwVal,
+            minima: apt.is_pri_zero
+              ? `Land ${ps.req_ceil_green}ft / ${ps.req_vis_green}m`
+              : `SMA30 ${ps.req_ceil_green}ft/${ps.req_vis_green}m | SMA15 ${ps.req_ceil_yellow}ft/${ps.req_vis_yellow}m`,
+            badgeCls: cls,
+            condLabel: condLabel,
+            condReason: condReason
+          };
+
+          pBar += `<div class="p-cell ${cls}" data-tip="${escapeHtmlAttr(JSON.stringify(tipObj))}">${ps.hour_label.slice(0,2)}</div>`;
+        });
+
+        const offBadgeHtml = isOff
+          ? ` <span class="atc-off-tag">DISATTIVATA ATC</span>`
+          : ``;
+
+        procRows += `
+          <tr class="proc-row ${isOff ? "atc-off" : ""}" onclick="toggleProcedureAtc('${apt.icao}', '${p.proc_key}')">
+            <td><strong>RWY ${p.rwy}</strong></td>
+            <td><strong>${p.approach}</strong>${offBadgeHtml}</td>
+            <td style="font-size:0.74rem;">${minCeilHtml}</td>
+            <td style="font-size:0.74rem;">${minVisHtml}</td>
+            <td style="font-family:monospace;font-size:0.73rem;color:#cbd5e1;">${ceilOraHtml}</td>
+            <td style="font-family:monospace;font-size:0.73rem;color:#cbd5e1;">${visOraHtml}</td>
+            <td><div class="proc-bar-24">${pBar}</div></td>
+          </tr>`;
+      });
+
+      const statusCls = statusToCls(apt.current_status, apt.is_pri_zero);
+      const icaoCls = "icao-lbl " + statusCls;
+      const untilCls = "until-chip " + statusCls;
+      const tdfBadge = apt.tdf !== null && apt.tdf !== undefined ? `<span class="meta-badge">TDF: ${apt.tdf}</span>` : "";
+
+      panel.innerHTML = `
+        <div class="detail-top">
+          <div class="detail-title">
+            <span class="pri-tag">${apt.priority_label}</span>
+            <span class="${icaoCls}">${apt.icao}</span>
+            <span class="${untilCls}">${apt.until_badge}</span>
+            ${tdfBadge}
+            <span class="meta-badge">VAR MAG: ${apt.var_mag}</span>
+            <span class="meta-badge">${apt.day_night_label}</span>
+            <span class="wind-badge">${apt.cur_tot_wind_str}</span>
+            <span class="wind-badge">${apt.cur_xwind_str}</span>
+            <span class="wind-badge">${apt.cur_rwy_wind_str}</span>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="als-mini-btn ${isAlsOut ? "active" : ""}" style="padding:5px 10px;" onclick="toggleAirportAls(event, '${apt.icao}')">
+              ${isAlsOut ? "⚠️ ALS OUT: ATTIVO" : "Simula ALS OUT"}
+            </button>
+            <button class="btn btn-secondary" onclick="toggleOverridePanel('${apt.icao}')">✏️ Override / Simula</button>
+          </div>
+        </div>
+
+        <div class="raw-box">
+          <div><strong>METAR (${apt.metar ? apt.metar.obs_time_str : "N.A."}):</strong> ${apt.metar ? apt.metar.raw : "N.A."}</div>
+          <div><strong>TAF (${apt.taf ? apt.taf.issue_time_str : "N.A."}):</strong> ${apt.taf ? apt.taf.raw : "N.A."}</div>
+          ${snowLine}
+          ${sigWxLine}
+        </div>
+
+        <div class="override-box" id="ovr-${apt.icao}">
+          <div style="font-size:0.76rem;font-weight:700;color:var(--accent);">Override locale in memoria per ${apt.icao}:</div>
+          <div class="override-grid">
+            <textarea id="ovr-metar-${apt.icao}" placeholder="METAR manuale...">${apt.raw_metar_input || ""}</textarea>
+            <textarea id="ovr-taf-${apt.icao}" placeholder="TAF manuale...">${apt.raw_taf_input || ""}</textarea>
+            <textarea id="ovr-snowtam-${apt.icao}" placeholder="SNOWTAM / NOTAM manuale...">${apt.raw_snowtam_input || ""}</textarea>
+          </div>
+          <div style="margin-top:6px;display:flex;gap:8px;">
+            <button class="btn" onclick="saveOverrideAndRefresh('${apt.icao}')">Applica</button>
+            <button class="btn btn-secondary" onclick="clearOverrideAndRefresh('${apt.icao}')">Ripristina</button>
+          </div>
+        </div>
+
+        <div style="font-size:0.72rem;color:var(--text-muted);margin-bottom:4px;font-weight:700;">BARRA TEMPORALE AEROPORTO 24H (UTC)</div>
+        <div class="big-timeline">${bigBar}</div>
+
+        <div style="overflow-x:auto;">
+          <table class="proc-table">
+            <thead>
+              <tr>
+                <th>Pista</th>
+                <th>Procedura</th>
+                <th>Min Ceiling</th>
+                <th>Min Visibilità</th>
+                <th>Ceiling Ora</th>
+                <th>Visibilità Ora</th>
+                <th>Profilo 24h (Z)</th>
+              </tr>
+            </thead>
+            <tbody>${procRows}</tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    initRealtimeSync();
+    fetchAssessment(false);
+  </script>
+</body>
+</html>

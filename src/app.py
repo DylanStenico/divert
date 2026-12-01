@@ -1,0 +1,1314 @@
+import os
+import sys
+import math
+import time
+import queue
+import json
+import threading
+import datetime
+from typing import Dict, List, Any, Optional, Tuple
+import openpyxl
+from flask import Flask, render_template, request, jsonify, Response, stream_with_context
+
+
+def resource_path(relative_path: str) -> str:
+    base_path = getattr(sys, "_MEIPASS", os.path.abspath("."))
+    return os.path.join(base_path, relative_path)
+
+
+from weather_engine import (
+    is_night_utc,
+    compute_wind_components,
+    parse_metar_raw,
+    parse_taf_raw,
+    get_taf_conditions_at_hour,
+    parse_snowtam_text,
+    fetch_live_metar_taf,
+    fetch_live_snowtams,
+)
+
+app = Flask(
+    __name__,
+    template_folder=resource_path("templates"),
+)
+
+# Look for LUT ALT DESIG. v1.1.xlsx first (next to .exe / cwd, then bundled), fallback to v1.0
+def _resolve_excel_path() -> str:
+    env_p = os.environ.get("ALT_EXCEL_PATH")
+    if env_p and os.path.exists(env_p):
+        return env_p
+    for fname in ("LUT ALT DESIG. v1.1.xlsx", "LUT ALT DESIG. v1.0.xlsx"):
+        if os.path.exists(fname):
+            return fname
+        rp = resource_path(fname)
+        if os.path.exists(rp):
+            return rp
+    return "LUT ALT DESIG. v1.1.xlsx"
+
+
+
+def log_verbose(tag: str, msg: str) -> None:
+    ts = datetime.datetime.now().strftime("%H:%M:%S")
+    print(f"[{ts}] [{tag}] {msg}", flush=True)
+
+EXCEL_PATH = _resolve_excel_path()
+log_verbose('INIT', f'Excel selezionato: {os.path.abspath(EXCEL_PATH)} (esiste={os.path.exists(EXCEL_PATH)})')
+HORIZON_HOURS = 24
+DEFAULT_MAX_XWIND_KT = 25.0
+MAX_TOTAL_WIND_DAY_KT = 35.0
+MAX_TOTAL_WIND_NIGHT_KT = 25.0
+MAX_HEADWIND_KT = 40.0
+MAX_TAILWIND_KT = 20.0
+REFRESH_INTERVAL_SEC = 300  # 5 minuti
+
+
+class LiveDataCache:
+    """Thread-safe in-memory cache for METAR, TAF, and SNOWTAM data refreshed every 5 minutes."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.last_fetch_utc: Optional[datetime.datetime] = None
+        self.last_fetch_mono: float = 0.0
+        self.live_wx: Dict[str, Dict[str, Optional[str]]] = {}
+        self.live_snowtams: Dict[str, Dict[str, Any]] = {}
+        self.fetch_in_progress: bool = False
+
+    def refresh_now(self, icaos: List[str], force: bool = False) -> None:
+        with self._lock:
+            now_mono = time.monotonic()
+            if not force and self.last_fetch_utc is not None and (now_mono - self.last_fetch_mono) < REFRESH_INTERVAL_SEC:
+                return
+            if self.fetch_in_progress:
+                return
+            self.fetch_in_progress = True
+
+        log_verbose("FETCH", f"Avvio download METAR/TAF/SNOWTAM per {len(icaos)} aeroporti: {icaos}")
+        try:
+            wx = fetch_live_metar_taf(icaos)
+            snow = fetch_live_snowtams(icaos)
+            m_ok = sum(1 for v in wx.values() if v.get("metar"))
+            t_ok = sum(1 for v in wx.values() if v.get("taf"))
+            s_ok = sum(1 for v in snow.values() if v.get("status") == "OK")
+            log_verbose("FETCH", f"Download completato: METAR={m_ok}/{len(icaos)}, TAF={t_ok}/{len(icaos)}, SNOWTAM_FEED_OK={s_ok}/{len(icaos)}")
+            for ic in icaos:
+                if wx[ic].get("error"):
+                    log_verbose("FETCH_WARN", f"{ic}: {wx[ic]['error']}")
+            now_utc = datetime.datetime.now(datetime.timezone.utc)
+            with self._lock:
+                self.live_wx = wx
+                self.live_snowtams = snow
+                self.last_fetch_utc = now_utc
+                self.last_fetch_mono = time.monotonic()
+        except Exception as e:
+            log_verbose("FETCH_ERROR", f"Eccezione durante download: {type(e).__name__}: {e}")
+            now_utc = datetime.datetime.now(datetime.timezone.utc)
+            with self._lock:
+                if not self.live_wx:
+                    self.live_wx = {i: {"metar": None, "taf": None, "source": "Timeout", "error": "Download lento/timeout"} for i in icaos}
+                if not self.live_snowtams:
+                    self.live_snowtams = {i: {"raw_snowtams": [], "status": "OFFLINE", "note": "Feed non disp."} for i in icaos}
+                self.last_fetch_utc = now_utc
+                self.last_fetch_mono = time.monotonic()
+        finally:
+            with self._lock:
+                self.fetch_in_progress = False
+
+    def is_expired(self) -> bool:
+        with self._lock:
+            if self.last_fetch_utc is None:
+                return True
+            return (time.monotonic() - self.last_fetch_mono) >= REFRESH_INTERVAL_SEC
+
+    def snapshot(self, icaos: List[str]) -> Dict[str, Any]:
+        with self._lock:
+            wx_copy = {
+                k: dict(self.live_wx.get(k, {"metar": None, "taf": None, "source": "None", "error": None}))
+                for k in icaos
+            }
+            snow_copy = {
+                k: {
+                    "raw_snowtams": list(self.live_snowtams.get(k, {}).get("raw_snowtams", [])),
+                    "status": self.live_snowtams.get(k, {}).get("status", "UNAVAILABLE"),
+                    "note": self.live_snowtams.get(k, {}).get("note", "N.D."),
+                }
+                for k in icaos
+            }
+            last_dt = self.last_fetch_utc
+            age_sec = int(time.monotonic() - self.last_fetch_mono) if last_dt else None
+
+        return {
+            "live_wx": wx_copy,
+            "live_snowtams": snow_copy,
+            "last_fetch_utc": last_dt.strftime("%d/%m/%Y %H:%M:%SZ") if last_dt else "Mai scaricato",
+            "cache_age_sec": age_sec,
+            "next_refresh_in_sec": max(0, REFRESH_INTERVAL_SEC - age_sec) if age_sec is not None else 0,
+        }
+
+
+CACHE = LiveDataCache()
+
+# ==============================================================================
+# SHARED IN-MEMORY STATE (SYNCED ACROSS ALL CONNECTED BROWSERS VIA SSE)
+# ==============================================================================
+STATE_LOCK = threading.Lock()
+SHARED_ALS_BY_AIRPORT: Dict[str, bool] = {}
+SHARED_DISABLED_PROCS: Dict[str, set] = {}
+SHARED_OVERRIDES: Dict[str, Dict[str, str]] = {}
+STATE_VERSION: int = 1
+
+SSE_LOCK = threading.Lock()
+SSE_SUBSCRIBERS: List[queue.Queue] = []
+
+
+def make_proc_key(proc: Dict[str, Any]) -> str:
+    return f"{proc.get('rwy', '')}|{proc.get('approach', '')}"
+
+
+def broadcast_state_change() -> int:
+    """Increments global state version and notifies all connected browsers via SSE."""
+    global STATE_VERSION
+    with STATE_LOCK:
+        STATE_VERSION += 1
+        ver = STATE_VERSION
+    payload = json.dumps({"version": ver})
+    with SSE_LOCK:
+        dead = []
+        for q in SSE_SUBSCRIBERS:
+            try:
+                q.put_nowait(payload)
+            except queue.Full:
+                dead.append(q)
+        for q in dead:
+            if q in SSE_SUBSCRIBERS:
+                SSE_SUBSCRIBERS.remove(q)
+    return ver
+
+
+def get_shared_state_snapshot() -> Tuple[Dict[str, bool], Dict[str, set], Dict[str, Dict[str, str]], int]:
+    with STATE_LOCK:
+        als_copy = dict(SHARED_ALS_BY_AIRPORT)
+        dis_copy = {k: set(v) for k, v in SHARED_DISABLED_PROCS.items()}
+        ovr_copy = {k: dict(v) for k, v in SHARED_OVERRIDES.items()}
+        ver = STATE_VERSION
+    return als_copy, dis_copy, ovr_copy, ver
+
+
+_bg_started = False
+_bg_lock = threading.Lock()
+
+
+def _background_poller() -> None:
+    while True:
+        time.sleep(15)
+        try:
+            if CACHE.is_expired():
+                airports, _ = load_airports_from_excel(EXCEL_PATH)
+                icaos = [a["icao"] for a in airports]
+                if icaos:
+                    CACHE.refresh_now(icaos, force=False)
+                    broadcast_state_change()
+        except Exception:
+            pass
+
+
+def ensure_background_poller() -> None:
+    global _bg_started
+    with _bg_lock:
+        if not _bg_started:
+            t = threading.Thread(target=_background_poller, daemon=True, name="wx-5min-poller")
+            t.start()
+            _bg_started = True
+
+
+def _parse_int_opt(val: Any) -> Optional[int]:
+    if val is None:
+        return None
+    s = str(val).strip().upper()
+    if not s or s in ("N.A.", "N/A", "N/D", "NONE", "-"):
+        return None
+    try:
+        return int(round(float(s.replace(",", "."))))
+    except (ValueError, TypeError):
+        return None
+
+
+def _parse_vis_meters_opt(val: Any) -> Optional[int]:
+    """
+    Parses visibility/RVR values from Excel.
+    In LUT ALT DESIG. v1.1.xlsx, values are in kilometers (e.g. 0.55 -> 550m, 1.7 -> 1700m, 3 -> 3000m).
+    If a value <= 50, convert km -> m (* 1000). Otherwise treat as already in meters.
+    """
+    if val is None:
+        return None
+    s = str(val).strip().upper()
+    if not s or s in ("N.A.", "N/A", "N/D", "NONE", "-"):
+        return None
+    try:
+        num = float(s.replace(",", "."))
+        if num <= 50.0:
+            return int(round(num * 1000.0))
+        return int(round(num))
+    except (ValueError, TypeError):
+        return None
+
+
+def load_airports_from_excel(filepath: str = EXCEL_PATH) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """
+    Reads first sheet of LUT ALT DESIG. v1.1.xlsx starting from Row 4:
+      Col B (2): PRI
+      Col C (3): TDF
+      Col D (4): ICAO
+      Col E (5): RWY
+      Col F (6): IAP (Procedure)
+      Col G (7): Landing Min Ceiling (ft)
+      Col H (8): Landing Min VIS/RVR (km -> m)
+      Col I (9): R or V (applies to H, J, P, Q, S, T)
+      Col J (10): Landing Min VIS/RVR ALS OUT (km -> m)
+      Col L (12): VAR MAG
+      Col O (15): SMA 30 Min Ceiling (ft)
+      Col P (16): SMA 30 Min VIS/RVR (km -> m)
+      Col Q (17): SMA 30 Min VIS/RVR ALS OUT (km -> m)
+      Col R (18): SMA 15 Min Ceiling (ft)
+      Col S (19): SMA 15 Min VIS/RVR (km -> m)
+      Col T (20): SMA 15 Min VIS/RVR ALS OUT (km -> m)
+      Cells W4:Z4 (cols 23..26, row 4): SMA 15 applicability on PRI 0 base:
+        W4: Ceiling (ft), X4: RVR/VIS (km -> m), Y4: RVR/VIS ALS OUT (km -> m), Z4: R or V
+    """
+    wb = openpyxl.load_workbook(filepath, data_only=True)
+    ws = wb[wb.sheetnames[0]]
+
+    # Read W4:Z4 for PRI 0 SMA 15 applicability
+    w4_ceil = _parse_int_opt(ws.cell(4, 23).value)
+    x4_vis = _parse_vis_meters_opt(ws.cell(4, 24).value)
+    y4_vis_als = _parse_vis_meters_opt(ws.cell(4, 25).value)
+    z4_type = str(ws.cell(4, 26).value or "V").strip().upper()
+    pri0_sma15_req = None
+    if w4_ceil is not None and x4_vis is not None:
+        pri0_sma15_req = {
+            "ceil_ft": w4_ceil,
+            "vis_m": x4_vis,
+            "vis_als_out_m": y4_vis_als if y4_vis_als is not None else x4_vis,
+            "req_type": z4_type if z4_type in ("R", "V") else "V",
+        }
+
+    airports_map: Dict[str, Dict[str, Any]] = {}
+
+    for r in range(4, ws.max_row + 1):
+        pri_raw = ws.cell(r, 2).value
+        tdf_raw = ws.cell(r, 3).value
+        icao = ws.cell(r, 4).value
+        rwy = ws.cell(r, 5).value
+        approach = ws.cell(r, 6).value
+
+        if not icao or not isinstance(icao, str) or len(icao.strip()) != 4 or not icao.strip().isalpha():
+            continue
+
+        icao = icao.strip().upper()
+        pri_num = _parse_int_opt(pri_raw)
+        if pri_num is None:
+            pri_num = 999
+
+        tdf_val = _parse_int_opt(tdf_raw)
+        var_mag = str(ws.cell(r, 12).value or "0E").strip()
+        req_type = str(ws.cell(r, 9).value or "V").strip().upper()
+        if req_type not in ("R", "V"):
+            req_type = "V"
+
+        land_ceil = _parse_int_opt(ws.cell(r, 7).value) or 0
+        land_vis = _parse_vis_meters_opt(ws.cell(r, 8).value) or 0
+        land_vis_als = _parse_vis_meters_opt(ws.cell(r, 10).value)
+        if land_vis_als is None:
+            land_vis_als = land_vis
+
+        sma30_ceil = _parse_int_opt(ws.cell(r, 15).value)
+        sma30_vis = _parse_vis_meters_opt(ws.cell(r, 16).value)
+        sma30_vis_als = _parse_vis_meters_opt(ws.cell(r, 17).value)
+
+        sma15_ceil = _parse_int_opt(ws.cell(r, 18).value)
+        sma15_vis = _parse_vis_meters_opt(ws.cell(r, 19).value)
+        sma15_vis_als = _parse_vis_meters_opt(ws.cell(r, 20).value)
+
+        if icao not in airports_map:
+            airports_map[icao] = {
+                "icao": icao,
+                "priority": pri_num,
+                "priority_label": str(pri_num) if pri_num != 999 else "N/D",
+                "tdf": tdf_val,
+                "var_mag": var_mag,
+                "procedures": [],
+            }
+        elif airports_map[icao]["tdf"] is None and tdf_val is not None:
+            airports_map[icao]["tdf"] = tdf_val
+
+        proc = {
+            "row_excel": r,
+            "rwy": str(rwy).strip() if rwy is not None else "CIRCLING",
+            "approach": str(approach).strip() if approach else "N/A",
+            "req_type": req_type,
+            "var_mag": var_mag,
+            # Landing minima (used for PRI 0)
+            "min_ceil_ft": land_ceil,
+            "min_vis_m": land_vis,
+            "min_vis_als_out_m": land_vis_als,
+            # SMA 30 minima (used for PRI > 0 GREEN)
+            "sma30_ceil_ft": sma30_ceil,
+            "sma30_vis_m": sma30_vis,
+            "sma30_vis_als_out_m": sma30_vis_als if sma30_vis_als is not None else sma30_vis,
+            # SMA 15 minima (used for PRI > 0 YELLOW)
+            "sma15_ceil_ft": sma15_ceil,
+            "sma15_vis_m": sma15_vis,
+            "sma15_vis_als_out_m": sma15_vis_als if sma15_vis_als is not None else sma15_vis,
+        }
+        airports_map[icao]["procedures"].append(proc)
+
+    sorted_airports = sorted(airports_map.values(), key=lambda x: (x["priority"], x["icao"]))
+    if not sorted_airports:
+        row4_preview = [ws.cell(4, c).value for c in range(1, 10)]
+        log_verbose("EXCEL_WARN", f"ATTENZIONE: 0 aeroporti letti da '{filepath}' (foglio '{ws.title}')! Riga 4 A-I = {row4_preview}")
+    else:
+        log_verbose("EXCEL", f"Letti {len(sorted_airports)} aeroporti da '{os.path.basename(filepath)}' (foglio '{ws.title}'): {[a['icao'] for a in sorted_airports]}")
+    return sorted_airports, pri0_sma15_req
+
+
+def compute_until_badge(slots_list: List[Dict[str, Any]], slot_bounds: List[tuple]) -> str:
+    if not slots_list:
+        return "N.A."
+    first_status = slots_list[0]["status"]
+    until_dt = slot_bounds[0][1]
+    for idx, s in enumerate(slots_list):
+        if s["status"] == first_status:
+            until_dt = slot_bounds[idx][1]
+        else:
+            break
+    return f"UNTIL {until_dt.strftime('%H:%MZ')} ({until_dt.strftime('%d/%m')})"
+
+
+def _check_vis_ceil_threshold(
+    src_name: str,
+    ceil_ft: Optional[int],
+    eff_vis_m: Optional[int],
+    rvr_by_rwy: Dict[str, int],
+    min_rvr_m: Optional[int],
+    rwy_str: Optional[str],
+    req_ceil: int,
+    req_vis: int,
+    req_type: str,
+) -> Dict[str, Any]:
+    """
+    Checks ceiling and visibility/RVR against a single threshold (no CMV conversion):
+    - If req_type == 'V': compare eff_vis_m >= req_vis.
+    - If req_type == 'R':
+        * If RVR is reported -> compare reported RVR >= req_vis (RVR priority).
+        * If RVR is NOT reported -> compare eff_vis_m >= max(800, req_vis).
+    """
+    reasons = []
+    if ceil_ft is None or eff_vis_m is None:
+        return {
+            "ok": False,
+            "reasons": [f"{src_name}: dati incompleti"],
+            "avail_vis_or_rvr": None,
+            "vis_metric_kind": "N/D",
+            "effective_req_vis": req_vis,
+        }
+
+    ceil_ok = ceil_ft >= req_ceil
+    if not ceil_ok:
+        reasons.append(f"{src_name} Ceiling {ceil_ft}ft < {req_ceil}ft")
+
+    if req_type == "V":
+        avail_val = eff_vis_m
+        metric_kind = "VIS"
+        effective_req = req_vis
+    else:
+        rwy_clean = rwy_str if (rwy_str and rwy_str != "CIRCLING") else None
+        reported_rvr = None
+        if rvr_by_rwy:
+            if rwy_clean and rwy_clean in rvr_by_rwy:
+                reported_rvr = rvr_by_rwy[rwy_clean]
+            elif min_rvr_m is not None:
+                reported_rvr = min_rvr_m
+
+        if reported_rvr is not None:
+            avail_val = reported_rvr
+            metric_kind = "RVR"
+            effective_req = req_vis
+        else:
+            avail_val = eff_vis_m
+            if req_vis < 800:
+                metric_kind = "VIS (min 800m)"
+                effective_req = 800
+            else:
+                metric_kind = "VIS"
+                effective_req = req_vis
+
+    vis_ok = avail_val >= effective_req
+    if not vis_ok:
+        reasons.append(f"{src_name} {metric_kind} {avail_val}m < {effective_req}m")
+
+    return {
+        "ok": ceil_ok and vis_ok,
+        "reasons": reasons,
+        "avail_vis_or_rvr": avail_val,
+        "vis_metric_kind": metric_kind,
+        "effective_req_vis": effective_req,
+    }
+
+
+def _check_wind(
+    src_name: str,
+    wind_tuple: tuple,
+    rwy_str: Optional[str],
+    var_mag: str,
+    is_night: bool,
+    max_xwind_kt: float = DEFAULT_MAX_XWIND_KT,
+) -> Dict[str, Any]:
+    max_total_wind = MAX_TOTAL_WIND_NIGHT_KT if is_night else MAX_TOTAL_WIND_DAY_KT
+    wdir, wspd, wgst, _ = wind_tuple
+    wind_comp = compute_wind_components(wdir, wspd, wgst, rwy_str, var_mag)
+    eff_wind_kt = float(max(wspd or 0, wgst or 0)) if (wspd is not None or wgst is not None) else None
+
+    hwind_steady = wind_comp.get("headwind_kt")
+    hwind_gust = None
+    if wgst is not None and wind_comp.get("rwy_true") is not None and wdir is not None:
+        ang = math.radians((wdir - wind_comp["rwy_true"] + 540) % 360 - 180)
+        hwind_gust = wgst * math.cos(ang)
+
+    if hwind_steady is not None:
+        if hwind_gust is not None:
+            hwind_eff = hwind_gust if abs(hwind_gust) >= abs(hwind_steady) else hwind_steady
+        else:
+            hwind_eff = hwind_steady
+        rwy_wind_str = f"HW/TW: {round(abs(hwind_eff), 1)}kt"
+    else:
+        hwind_eff = None
+        rwy_wind_str = "HW/TW: N/D"
+
+    reasons = []
+    wind_ok = True
+    if wind_comp["crosswind_gust_kt"] is not None and wind_comp["crosswind_gust_kt"] > max_xwind_kt:
+        wind_ok = False
+        reasons.append(f"{src_name} XW {wind_comp['crosswind_gust_kt']}kt > {max_xwind_kt:.0f}kt")
+
+    if eff_wind_kt is not None and eff_wind_kt > max_total_wind:
+        wind_ok = False
+        period_lbl = "NIGHT" if is_night else "DAY"
+        reasons.append(f"{src_name} WIND {eff_wind_kt:.0f}kt > {max_total_wind:.0f}kt ({period_lbl})")
+
+    if hwind_eff is not None:
+        if hwind_eff > MAX_HEADWIND_KT:
+            wind_ok = False
+            reasons.append(f"{src_name} HW/TW {hwind_eff:.1f}kt > HW {MAX_HEADWIND_KT:.0f}kt")
+        elif hwind_eff < -MAX_TAILWIND_KT:
+            wind_ok = False
+            reasons.append(f"{src_name} HW/TW {abs(hwind_eff):.1f}kt > TW {MAX_TAILWIND_KT:.0f}kt")
+
+    return {
+        "ok": wind_ok,
+        "reasons": reasons,
+        "wind_comp": wind_comp,
+        "total_wind_kt": eff_wind_kt,
+        "rwy_wind_str": rwy_wind_str,
+    }
+
+
+def _extract_metar_worst(metar_data: Dict[str, Any]) -> Tuple[int, Optional[int], Dict[str, int], Optional[int], tuple]:
+    m_ceil = metar_data["ceil_ft"]
+    if metar_data.get("trend_ceil_ft") is not None:
+        m_ceil = min(m_ceil, metar_data["trend_ceil_ft"])
+    m_vis = metar_data["vis_info"]["effective_vis_m"]
+    if metar_data.get("trend_vis_m") is not None and m_vis is not None:
+        m_vis = min(m_vis, metar_data["trend_vis_m"])
+    m_rvr_map = dict(metar_data["vis_info"]["rvr_by_rwy"])
+    m_min_rvr = metar_data["vis_info"]["min_rvr_m"]
+    if metar_data.get("trend_rvr_m") is not None:
+        m_min_rvr = min(m_min_rvr, metar_data["trend_rvr_m"]) if m_min_rvr is not None else metar_data["trend_rvr_m"]
+    return m_ceil, m_vis, m_rvr_map, m_min_rvr, metar_data["wind"]
+
+
+def evaluate_pri0_sma15_at_slot(
+    pri0_sma15_req: Optional[Dict[str, Any]],
+    slot_start: datetime.datetime,
+    slot_end: datetime.datetime,
+    metar_data: Optional[Dict[str, Any]],
+    taf_data: Optional[Dict[str, Any]],
+    als_out: bool,
+    metar_covers_slot: bool,
+) -> bool:
+    """Evaluates whether W4:Z4 SMA 15 criteria are met at PRI 0 base for [slot_start, slot_end)."""
+    if not pri0_sma15_req:
+        return True
+    req_ceil = pri0_sma15_req["ceil_ft"]
+    req_vis = pri0_sma15_req["vis_als_out_m"] if als_out else pri0_sma15_req["vis_m"]
+    req_type = pri0_sma15_req["req_type"]
+
+    taf_cond = get_taf_conditions_at_hour(taf_data, slot_start, slot_end)
+    has_metar = metar_covers_slot and (metar_data is not None)
+    has_taf = taf_cond is not None
+    if not has_metar and not has_taf:
+        return False
+
+    if has_metar:
+        m_ceil, m_vis, m_rvr_map, m_min_rvr, _ = _extract_metar_worst(metar_data)
+        res_m = _check_vis_ceil_threshold("METAR", m_ceil, m_vis, m_rvr_map, m_min_rvr, None, req_ceil, req_vis, req_type)
+        if not res_m["ok"]:
+            return False
+
+    if has_taf:
+        res_t = _check_vis_ceil_threshold(
+            "TAF",
+            taf_cond["ceil_ft"],
+            taf_cond["effective_vis_m"],
+            taf_cond["rvr_by_rwy"],
+            taf_cond["min_rvr_m"],
+            None,
+            req_ceil,
+            req_vis,
+            req_type,
+        )
+        if not res_t["ok"]:
+            return False
+
+    return True
+
+
+def evaluate_procedure_at_slot(
+    proc: Dict[str, Any],
+    icao: str,
+    is_pri_zero: bool,
+    slot_start: datetime.datetime,
+    slot_end: datetime.datetime,
+    metar_data: Optional[Dict[str, Any]],
+    taf_data: Optional[Dict[str, Any]],
+    snowtam_alerts: List[Dict[str, Any]],
+    als_out: bool = False,
+    max_xwind_kt: float = DEFAULT_MAX_XWIND_KT,
+    metar_covers_slot: bool = False,
+) -> Dict[str, Any]:
+    """
+    Returns slot status:
+      - For PRI 0: 'OK' (GREEN, meets landing minima G/H/I/J + wind + SNOWTAM) or 'NOT_OK' (RED) or 'NO_DATA'.
+      - For PRI > 0:
+          * 'OK' (GREEN): meets SMA 30 (I/O/P/Q) + wind + SNOWTAM
+          * 'YELLOW' (GIALLO): fails SMA 30, but meets SMA 15 (I/R/S/T) + wind + SNOWTAM
+          * 'NOT_OK' (RED): fails SMA 15 (or blocked by wind/SNOWTAM)
+          * 'NO_DATA' (GREY): no METAR/TAF data
+    """
+    req_type = proc["req_type"]
+    is_night = is_night_utc(icao, slot_start + datetime.timedelta(minutes=30))
+
+    active_snowtams = []
+    for s in snowtam_alerts:
+        if s["valid_from"] < slot_end and s["valid_to"] > slot_start:
+            active_snowtams.extend(s["reasons"])
+
+    taf_cond = get_taf_conditions_at_hour(taf_data, slot_start, slot_end)
+    has_metar = metar_covers_slot and (metar_data is not None)
+    has_taf = taf_cond is not None
+
+    if is_pri_zero:
+        req_ceil_g = proc["min_ceil_ft"]
+        req_vis_g = proc["min_vis_als_out_m"] if als_out else proc["min_vis_m"]
+        req_ceil_y = None
+        req_vis_y = None
+    else:
+        req_ceil_g = proc["sma30_ceil_ft"] if proc["sma30_ceil_ft"] is not None else proc["min_ceil_ft"]
+        req_vis_g = (proc["sma30_vis_als_out_m"] if als_out else proc["sma30_vis_m"])
+        if req_vis_g is None:
+            req_vis_g = proc["min_vis_als_out_m"] if als_out else proc["min_vis_m"]
+
+        req_ceil_y = proc["sma15_ceil_ft"] if proc["sma15_ceil_ft"] is not None else req_ceil_g
+        req_vis_y = (proc["sma15_vis_als_out_m"] if als_out else proc["sma15_vis_m"])
+        if req_vis_y is None:
+            req_vis_y = req_vis_g
+
+    if not has_metar and not has_taf:
+        return {
+            "status": "NO_DATA",
+            "ok": False,
+            "is_green": False,
+            "is_yellow": False,
+            "reasons": ["Nessun dato METAR/TAF per questa fascia oraria"],
+            "snowtam_blocked": bool(active_snowtams),
+            "is_night": is_night,
+            "req_ceil_green": req_ceil_g,
+            "req_vis_green": req_vis_g,
+            "req_ceil_yellow": req_ceil_y,
+            "req_vis_yellow": req_vis_y,
+            "req_type": req_type,
+        }
+
+    def eval_source(src_name: str, ceil_ft: Optional[int], eff_vis_m: Optional[int], rvr_map: Dict[str, int], min_rvr: Optional[int], wind_tuple: tuple) -> Dict[str, Any]:
+        w_res = _check_wind(src_name, wind_tuple, proc["rwy"], proc["var_mag"], is_night, max_xwind_kt)
+        g_res = _check_vis_ceil_threshold(src_name, ceil_ft, eff_vis_m, rvr_map, min_rvr, proc["rwy"], req_ceil_g, req_vis_g, req_type)
+        green_ok = w_res["ok"] and g_res["ok"]
+
+        if is_pri_zero:
+            yellow_ok = False
+            y_reasons = []
+        else:
+            y_res = _check_vis_ceil_threshold(src_name, ceil_ft, eff_vis_m, rvr_map, min_rvr, proc["rwy"], req_ceil_y, req_vis_y, req_type)
+            yellow_ok = w_res["ok"] and y_res["ok"]
+            y_reasons = y_res["reasons"]
+
+        return {
+            "green_ok": green_ok,
+            "yellow_ok": yellow_ok,
+            "ceil_ft": ceil_ft,
+            "avail_vis_or_rvr": g_res["avail_vis_or_rvr"],
+            "vis_metric_kind": g_res["vis_metric_kind"],
+            "wind_comp": w_res["wind_comp"],
+            "total_wind_kt": w_res["total_wind_kt"],
+            "rwy_wind_str": w_res["rwy_wind_str"],
+            "green_reasons": g_res["reasons"] + w_res["reasons"],
+            "yellow_reasons": y_reasons + w_res["reasons"],
+        }
+
+    metar_eval = None
+    taf_eval = None
+    if has_metar:
+        m_ceil, m_vis, m_rvr_map, m_min_rvr, m_wind = _extract_metar_worst(metar_data)
+        metar_eval = eval_source("METAR", m_ceil, m_vis, m_rvr_map, m_min_rvr, m_wind)
+    if has_taf:
+        taf_eval = eval_source("TAF", taf_cond["ceil_ft"], taf_cond["effective_vis_m"], taf_cond["rvr_by_rwy"], taf_cond["min_rvr_m"], taf_cond["wind"])
+
+    no_snow = len(active_snowtams) == 0
+    all_green = no_snow and (metar_eval["green_ok"] if has_metar else True) and (taf_eval["green_ok"] if has_taf else True)
+    all_yellow = (not is_pri_zero) and no_snow and (metar_eval["yellow_ok"] if has_metar else True) and (taf_eval["yellow_ok"] if has_taf else True)
+
+    reasons = []
+    if not no_snow:
+        reasons.append("SNOWTAM INAGIBILE: " + ", ".join(dict.fromkeys(active_snowtams)))
+
+    if all_green:
+        status = "OK"
+    elif all_yellow:
+        status = "YELLOW"
+        if metar_eval and not metar_eval["green_ok"]:
+            reasons.extend(metar_eval["green_reasons"])
+        if taf_eval and not taf_eval["green_ok"]:
+            reasons.extend(taf_eval["green_reasons"])
+    else:
+        status = "NOT_OK"
+        if is_pri_zero:
+            if metar_eval and not metar_eval["green_ok"]:
+                reasons.extend(metar_eval["green_reasons"])
+            if taf_eval and not taf_eval["green_ok"]:
+                reasons.extend(taf_eval["green_reasons"])
+        else:
+            if metar_eval and not metar_eval["yellow_ok"]:
+                reasons.extend(metar_eval["yellow_reasons"])
+            if taf_eval and not taf_eval["yellow_ok"]:
+                reasons.extend(taf_eval["yellow_reasons"])
+
+    return {
+        "status": status,
+        "ok": status == "OK",
+        "is_green": status == "OK",
+        "is_yellow": status == "YELLOW",
+        "reasons": reasons,
+        "snowtam_blocked": bool(active_snowtams),
+        "metar_eval": metar_eval,
+        "taf_eval": taf_eval,
+        "coverage": "METAR + TAF" if (has_metar and has_taf) else ("TAF" if has_taf else "METAR"),
+        "is_night": is_night,
+        "req_ceil_green": req_ceil_g,
+        "req_vis_green": req_vis_g,
+        "req_ceil_yellow": req_ceil_y,
+        "req_vis_yellow": req_vis_y,
+        "req_type": req_type,
+    }
+
+
+
+def _format_ceil_short(ceil_ft: Optional[int]) -> str:
+    if ceil_ft is None:
+        return "N.A."
+    return "CAVOK/NSC" if ceil_ft >= 99999 else f"{ceil_ft}ft"
+
+
+def _get_slot_wx_summary_str(
+    metar_data: Optional[Dict[str, Any]],
+    taf_cond: Optional[Dict[str, Any]],
+    metar_covers: bool,
+) -> Tuple[str, List[str]]:
+    """
+    Returns (formatted_ceil_vis_str, sig_wx_list) for a given hour slot,
+    taking worst-case across active METAR (if covering slot) and TAF.
+    """
+    ceils = []
+    vis_cands = []  # (numeric_m, label)
+    sig_wx_list: List[str] = []
+
+    if metar_covers and metar_data and not metar_data.get("is_stale"):
+        m_ceil, m_vis, _, m_min_rvr, _ = _extract_metar_worst(metar_data)
+        if m_ceil is not None:
+            ceils.append(m_ceil)
+        if m_min_rvr is not None:
+            vis_cands.append((m_min_rvr, f"RVR {m_min_rvr}m"))
+        elif m_vis is not None:
+            vis_cands.append((m_vis, f"VIS {m_vis}m"))
+        for w in (metar_data.get("sig_wx") or []) + (metar_data.get("trend_sig_wx") or []):
+            if w not in sig_wx_list:
+                sig_wx_list.append(w)
+
+    if taf_cond:
+        if taf_cond.get("ceil_ft") is not None:
+            ceils.append(taf_cond["ceil_ft"])
+        t_rvr = taf_cond.get("min_rvr_m")
+        t_vis = taf_cond.get("effective_vis_m")
+        if t_rvr is not None:
+            vis_cands.append((t_rvr, f"RVR {t_rvr}m"))
+        elif t_vis is not None:
+            vis_cands.append((t_vis, f"VIS {t_vis}m"))
+        for w in taf_cond.get("sig_wx") or []:
+            if w not in sig_wx_list:
+                sig_wx_list.append(w)
+
+    ceil_str = _format_ceil_short(min(ceils)) if ceils else "N.A."
+    vis_str = min(vis_cands, key=lambda x: x[0])[1] if vis_cands else "N.A."
+    return f"Ceil {ceil_str}, {vis_str}", sig_wx_list
+
+
+def _collect_airport_sig_wx(
+    metar_data: Optional[Dict[str, Any]],
+    taf_data: Optional[Dict[str, Any]],
+    timeline_start: datetime.datetime,
+    timeline_end: datetime.datetime,
+) -> List[Dict[str, str]]:
+    """
+    Collects all significant weather phenomena (FZ, TS, SN, PL, GR, GS) for an airport
+    with their timing ('ORA' if from active METAR, or 'HH-HHZ' if from TAF).
+    """
+    events: List[Dict[str, str]] = []
+    seen = set()
+
+    if metar_data and not metar_data.get("is_stale"):
+        m_wx = metar_data.get("sig_wx") or []
+        if m_wx:
+            lbl = ", ".join(m_wx)
+            key = (lbl, "ORA")
+            if key not in seen:
+                seen.add(key)
+                events.append({"wx": lbl, "when": "ORA", "source": "METAR"})
+        t_wx = metar_data.get("trend_sig_wx") or []
+        if t_wx:
+            lbl = ", ".join(t_wx)
+            key = (lbl, "TREND")
+            if key not in seen:
+                seen.add(key)
+                events.append({"wx": lbl, "when": "TREND", "source": "METAR"})
+
+    if taf_data:
+        for seg in taf_data.get("segments", []):
+            s_wx = seg.get("sig_wx") or []
+            if not s_wx:
+                continue
+            s_start = seg["start"]
+            s_end = seg["end"]
+            if s_end <= timeline_start or s_start >= timeline_end:
+                continue
+            when_str = f"{s_start.strftime('%H')}-{s_end.strftime('%H')}Z"
+            lbl = ", ".join(s_wx)
+            key = (lbl, when_str)
+            if key not in seen:
+                seen.add(key)
+                events.append({"wx": lbl, "when": when_str, "source": "TAF"})
+
+    return events
+
+
+def build_full_assessment(force_download: bool = False) -> Dict[str, Any]:
+    ensure_background_poller()
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    timeline_start = now_utc.replace(minute=0, second=0, microsecond=0)
+    slots = [
+        (timeline_start + datetime.timedelta(hours=h), timeline_start + datetime.timedelta(hours=h + 1))
+        for h in range(HORIZON_HOURS)
+    ]
+
+    airports, pri0_sma15_req = load_airports_from_excel(EXCEL_PATH)
+    icaos = [a["icao"] for a in airports]
+
+    if force_download or CACHE.is_expired():
+        CACHE.refresh_now(icaos, force=force_download)
+
+    snap = CACHE.snapshot(icaos)
+    live_wx = snap["live_wx"]
+    live_snowtams = snap["live_snowtams"]
+
+    als_by_airport, disabled_procs_map, manual_overrides, state_version = get_shared_state_snapshot()
+
+    evaluated_airports = []
+
+    for apt in airports:
+        icao = apt["icao"]
+        is_pri_zero = apt["priority"] == 0
+        als_out = bool(als_by_airport.get(icao, False))
+        ovr = manual_overrides.get(icao, {})
+
+        raw_metar = ovr.get("metar").strip() if ovr.get("metar") and ovr.get("metar").strip() else live_wx[icao]["metar"]
+        raw_taf = ovr.get("taf").strip() if ovr.get("taf") and ovr.get("taf").strip() else live_wx[icao]["taf"]
+        manual_snowtam_txt = ovr.get("snowtam", "").strip()
+
+        metar_data = parse_metar_raw(raw_metar, now_utc)
+        parsed_taf_full = parse_taf_raw(raw_taf, now_utc)
+        taf_data = parsed_taf_full
+
+        if taf_data:
+            taf_expired = (now_utc >= taf_data["valid_to_utc"]) or (taf_data["valid_to_utc"] <= timeline_start)
+            taf_data["is_stale"] = taf_expired
+            if taf_expired:
+                taf_data = None
+
+        snowtam_raw_list = list(live_snowtams[icao]["raw_snowtams"])
+        if manual_snowtam_txt:
+            snowtam_raw_list.append(manual_snowtam_txt)
+
+        snowtam_alerts = []
+        for s_txt in snowtam_raw_list:
+            snowtam_alerts.extend(parse_snowtam_text(s_txt, now_utc))
+
+        snow_feed_status = live_snowtams[icao]["status"]
+        if snowtam_alerts:
+            snowtam_ui_state = "CRITICO"
+        elif manual_snowtam_txt or snow_feed_status == "OK":
+            snowtam_ui_state = "OK"
+        else:
+            snowtam_ui_state = "N.D."
+
+        is_night_now = is_night_utc(icao, now_utc)
+        day_night_label = "NIGHT" if is_night_now else "DAY"
+
+        metar_valid_until = None
+        if metar_data and not metar_data.get("is_stale"):
+            metar_valid_until = max(
+                timeline_start + datetime.timedelta(hours=1),
+                metar_data["obs_time_utc"] + datetime.timedelta(hours=2),
+            )
+
+        disabled_set = disabled_procs_map.get(icao, set())
+
+        proc_results = []
+        for proc in apt["procedures"]:
+            pkey = make_proc_key(proc)
+            is_atc_disabled = pkey in disabled_set
+            slot_evals = []
+            for s_start, s_end in slots:
+                metar_covers = (metar_valid_until is not None) and (s_start < metar_valid_until) and (s_end > timeline_start)
+                ev = evaluate_procedure_at_slot(
+                    proc=proc,
+                    icao=icao,
+                    is_pri_zero=is_pri_zero,
+                    slot_start=s_start,
+                    slot_end=s_end,
+                    metar_data=metar_data,
+                    taf_data=taf_data,
+                    snowtam_alerts=snowtam_alerts,
+                    als_out=als_out,
+                    max_xwind_kt=DEFAULT_MAX_XWIND_KT,
+                    metar_covers_slot=metar_covers,
+                )
+                ev["hour_label"] = s_start.strftime("%H:%M")
+                ev["day_label"] = s_start.strftime("%d/%m")
+                ev["slot_iso"] = s_start.isoformat()
+                slot_evals.append(ev)
+
+            proc_until_badge = compute_until_badge(slot_evals, slots)
+
+            proc_results.append({
+                **proc,
+                "proc_key": pkey,
+                "atc_disabled": is_atc_disabled,
+                "als_out": als_out,
+                "slots": slot_evals,
+                "current_status": "ATC_OFF" if is_atc_disabled else (slot_evals[0]["status"] if slot_evals else "NO_DATA"),
+                "until_badge": "ATC OFF" if is_atc_disabled else proc_until_badge,
+            })
+
+        active_procs = [p for p in proc_results if not p["atc_disabled"]]
+
+        # Collect significant weather phenomena (FZ, TS, SN, PL, GR, GS) for this airport
+        sig_wx_events = _collect_airport_sig_wx(metar_data, taf_data, timeline_start, slots[-1][1])
+
+        # Airport-level hourly squares
+        apt_slots = []
+        for h_idx, (s_start, s_end) in enumerate(slots):
+            metar_covers = (metar_valid_until is not None) and (s_start < metar_valid_until) and (s_end > timeline_start)
+            taf_cond_h = get_taf_conditions_at_hour(taf_data, s_start, s_end)
+            wx_paren_str, slot_sig_wx = _get_slot_wx_summary_str(metar_data, taf_cond_h, metar_covers)
+
+            # Extract structured Ceiling, Visibility, and Wind for this slot
+            ceils_h = []
+            vis_h = []
+            if metar_covers and metar_data and not metar_data.get("is_stale"):
+                mc_h, mv_h, _, mrvr_h, _ = _extract_metar_worst(metar_data)
+                if mc_h is not None:
+                    ceils_h.append(mc_h)
+                if mrvr_h is not None:
+                    vis_h.append((mrvr_h, f"RVR {mrvr_h} m"))
+                elif mv_h is not None:
+                    vis_h.append((mv_h, f"VIS {mv_h} m"))
+            if taf_cond_h:
+                if taf_cond_h.get("ceil_ft") is not None:
+                    ceils_h.append(taf_cond_h["ceil_ft"])
+                trvr_h = taf_cond_h.get("min_rvr_m")
+                tvis_h = taf_cond_h.get("effective_vis_m")
+                if trvr_h is not None:
+                    vis_h.append((trvr_h, f"RVR {trvr_h} m"))
+                elif tvis_h is not None:
+                    vis_h.append((tvis_h, f"VIS {tvis_h} m"))
+
+            slot_ceil_str = _format_ceil_short(min(ceils_h)) if ceils_h else "N.A."
+            slot_vis_str = min(vis_h, key=lambda x: x[0])[1] if vis_h else "N.A."
+
+            green_procs = [p for p in active_procs if p["slots"][h_idx]["status"] == "OK"]
+            yellow_procs = [p for p in active_procs if p["slots"][h_idx]["status"] == "YELLOW"]
+            any_data = any(p["slots"][h_idx]["status"] != "NO_DATA" for p in active_procs)
+            snowtam_blk = any(p["slots"][h_idx].get("snowtam_blocked") for p in active_procs)
+
+            # Reference procedure for wind components in this slot (prefer best available, else first active)
+            ref_proc_h = (green_procs[0] if green_procs else (yellow_procs[0] if yellow_procs else (active_procs[0] if active_procs else (proc_results[0] if proc_results else None))))
+            slot_wind_tot = "N/D"
+            slot_hw_tw = "N/D"
+            slot_xw = "N/D"
+            slot_cov = "N.A."
+            if ref_proc_h:
+                ps_ref = ref_proc_h["slots"][h_idx]
+                slot_cov = ps_ref.get("coverage") or "N.A."
+                # Pick worst-case wind between METAR and TAF if both present
+                ev_cands = [e for e in (ps_ref.get("metar_eval"), ps_ref.get("taf_eval")) if e]
+                if ev_cands:
+                    best_w_ev = max(ev_cands, key=lambda e: e.get("total_wind_kt") or -1)
+                    if best_w_ev.get("total_wind_kt") is not None:
+                        slot_wind_tot = f"{best_w_ev['total_wind_kt']:.0f} kt"
+                    raw_hw = best_w_ev.get("rwy_wind_str") or "HW/TW: N/D"
+                    slot_hw_tw = raw_hw.replace("HW/TW: ", "")
+                    wc_h = best_w_ev.get("wind_comp") or {}
+                    if wc_h.get("crosswind_gust_kt") is not None:
+                        slot_xw = f"{wc_h['crosswind_gust_kt']} kt"
+
+            if not active_procs:
+                status = "NOT_OK"
+                cond_label = "NON AGIBILE"
+                cond_reason = "Tutte le procedure disattivate da ATC"
+            elif not any_data:
+                status = "NO_DATA"
+                cond_label = "NO DATA"
+                cond_reason = "Nessun dato METAR/TAF per questa fascia oraria"
+            elif is_pri_zero:
+                if green_procs:
+                    sma15_ok = evaluate_pri0_sma15_at_slot(
+                        pri0_sma15_req, s_start, s_end, metar_data, taf_data, als_out, metar_covers
+                    )
+                    bp = green_procs[0]
+                    if sma15_ok:
+                        status = "OK"
+                        cond_label = "LAND + SMA 15 OK"
+                        cond_reason = f"Atterrabile (es. RWY {bp['rwy']} {bp['approach']}) e SMA 15 soddisfatto"
+                    else:
+                        status = "YELLOW"
+                        cond_label = "SOLO LAND (NO SMA 15)"
+                        cond_reason = f"Atterrabile (es. RWY {bp['rwy']} {bp['approach']}), ma SMA 15 (W4:Z4) non soddisfatto"
+                else:
+                    status = "NOT_OK"
+                    cond_label = "NON AGIBILE"
+                    sample_reasons = active_procs[0]["slots"][h_idx]["reasons"] if active_procs else []
+                    cond_reason = "; ".join(sample_reasons[:2]) if sample_reasons else "Sotto minime di atterraggio"
+            else:
+                if green_procs:
+                    status = "OK"
+                    bp = green_procs[0]
+                    cond_label = "SMA 30 OK"
+                    cond_reason = f"Soddisfa SMA 30 (es. RWY {bp['rwy']} {bp['approach']})"
+                elif yellow_procs:
+                    status = "YELLOW"
+                    bp = yellow_procs[0]
+                    cond_label = "SMA 15 OK"
+                    cond_reason = f"Soddisfa SMA 15 (es. RWY {bp['rwy']} {bp['approach']}), sotto SMA 30"
+                else:
+                    status = "NOT_OK"
+                    cond_label = "NON AGIBILE"
+                    sample_reasons = active_procs[0]["slots"][h_idx]["reasons"] if active_procs else []
+                    cond_reason = "; ".join(sample_reasons[:2]) if sample_reasons else "Sotto minime SMA 15"
+
+            apt_slots.append({
+                "hour_label": s_start.strftime("%H:%M"),
+                "day_label": s_start.strftime("%d/%m"),
+                "status": status,
+                "ok": status == "OK",
+                "is_yellow": status == "YELLOW",
+                "ok_count": len(green_procs),
+                "yellow_count": len(yellow_procs),
+                "total_procs": len(active_procs),
+                "snowtam_blocked": snowtam_blk,
+                "sig_wx": slot_sig_wx,
+                "coverage": slot_cov,
+                "ceil_str": slot_ceil_str,
+                "vis_str": slot_vis_str,
+                "wind_tot": slot_wind_tot,
+                "hw_tw": slot_hw_tw,
+                "xw": slot_xw,
+                "cond_label": cond_label,
+                "cond_reason": cond_reason,
+                "summary": f"{cond_label} ({wx_paren_str})",
+            })
+
+        apt_until_badge = compute_until_badge(apt_slots, slots)
+        apt_current_status = apt_slots[0]["status"] if apt_slots else "NO_DATA"
+
+        # Resume Ceiling Ora
+        cur_ceiling_str = "N.A."
+        if metar_data and not metar_data.get("is_stale"):
+            cur_ceiling_str = "CAVOK / NSC" if metar_data["ceil_ft"] >= 99999 else f"{metar_data['ceil_ft']} ft"
+        elif taf_data:
+            taf0 = get_taf_conditions_at_hour(taf_data, slots[0][0], slots[0][1])
+            if taf0 and taf0["ceil_ft"] is not None:
+                cur_ceiling_str = "CAVOK / NSC" if taf0["ceil_ft"] >= 99999 else f"{taf0['ceil_ft']} ft"
+
+        # Resume Visibilita Ora: worst value read directly from active METAR or TAF (no conversion)
+        cur_vis_str = "N.A."
+        vis_candidates = []
+        if metar_data and not metar_data.get("is_stale"):
+            m_rvr = metar_data["vis_info"]["min_rvr_m"]
+            m_vis = metar_data["vis_info"]["effective_vis_m"]
+            if m_rvr is not None:
+                vis_candidates.append((m_rvr, f"RVR {m_rvr} m"))
+            elif m_vis is not None:
+                vis_candidates.append((m_vis, f"VIS {m_vis} m"))
+        if taf_data:
+            taf0 = get_taf_conditions_at_hour(taf_data, slots[0][0], slots[0][1])
+            if taf0:
+                t_rvr = taf0.get("min_rvr_m")
+                t_vis = taf0.get("effective_vis_m")
+                if t_rvr is not None:
+                    vis_candidates.append((t_rvr, f"RVR {t_rvr} m"))
+                elif t_vis is not None:
+                    vis_candidates.append((t_vis, f"VIS {t_vis} m"))
+
+        if vis_candidates:
+            worst_cand = min(vis_candidates, key=lambda x: x[0])
+            cur_vis_str = worst_cand[1]
+
+        # Airport current wind summary
+        cur_xwind_str = "XW: N/D"
+        cur_rwy_wind_str = "HW/TW: N/D"
+        cur_tot_wind_str = "WIND: N/D"
+        wind_ref_procs = active_procs if active_procs else proc_results
+        if wind_ref_procs and wind_ref_procs[0]["slots"]:
+            s0 = wind_ref_procs[0]["slots"][0]
+            src_ev = s0.get("metar_eval") or s0.get("taf_eval")
+            if src_ev:
+                wc = src_ev.get("wind_comp") or {}
+                if wc.get("crosswind_gust_kt") is not None:
+                    cur_xwind_str = f"XW: {wc['crosswind_gust_kt']}kt"
+                cur_rwy_wind_str = src_ev.get("rwy_wind_str") or "HW/TW: N/D"
+                if src_ev.get("total_wind_kt") is not None:
+                    cur_tot_wind_str = f"WIND: {src_ev['total_wind_kt']:.0f}kt"
+
+        evaluated_airports.append({
+            "icao": icao,
+            "priority": apt["priority"],
+            "priority_label": apt["priority_label"],
+            "tdf": apt["tdf"],
+            "is_pri_zero": is_pri_zero,
+            "var_mag": apt["var_mag"],
+            "day_night_label": day_night_label,
+            "cur_xwind_str": cur_xwind_str,
+            "cur_rwy_wind_str": cur_rwy_wind_str,
+            "cur_tot_wind_str": cur_tot_wind_str,
+            "als_out": als_out,
+            "metar": metar_data,
+            "taf": parsed_taf_full,
+            "fetch_source": "MANUAL OVERRIDE" if (ovr.get("metar") or ovr.get("taf")) else live_wx[icao]["source"],
+            "fetch_error": live_wx[icao]["error"],
+            "snowtam_ui_state": snowtam_ui_state,
+            "snowtam_note": live_snowtams[icao]["note"],
+            "snowtam_alerts": snowtam_alerts,
+            "sig_wx_events": sig_wx_events,
+            "current_status": apt_current_status,
+            "currently_ok": apt_current_status == "OK",
+            "until_badge": apt_until_badge,
+            "cur_ceiling_str": cur_ceiling_str,
+            "cur_vis_str": cur_vis_str,
+            "apt_slots": apt_slots,
+            "procedures": proc_results,
+            "raw_metar_input": ovr.get("metar", ""),
+            "raw_taf_input": ovr.get("taf", ""),
+            "raw_snowtam_input": ovr.get("snowtam", ""),
+            "disabled_procs": sorted(list(disabled_set)),
+        })
+
+    # RECOMMENDED ALT selection among PRI > 0:
+    # 1) Prefer first GREEN alternate (SMA 30) in priority order.
+    # 2) Otherwise, need AT LEAST TWO YELLOW alternates (SMA 15) simultaneously -> pick first 2, TDF = max(tdf1, tdf2).
+    # 3) If only 0 or 1 YELLOW (and 0 GREEN) -> NESSUNO.
+    green_alts = [a for a in evaluated_airports if not a["is_pri_zero"] and a["current_status"] == "OK"]
+    yellow_alts = [a for a in evaluated_airports if not a["is_pri_zero"] and a["current_status"] == "YELLOW"]
+
+    recommended_alt_text = "NESSUNO"
+    recommended_alt_status = "NONE"  # 'GREEN' | 'YELLOW' | 'NONE'
+    recommended_tdf = None
+
+    if green_alts:
+        best_g = green_alts[0]
+        recommended_tdf = best_g["tdf"]
+        tdf_part = f" | TDF {recommended_tdf}" if recommended_tdf is not None else ""
+        recommended_alt_text = f"{best_g['icao']}{tdf_part}"
+        recommended_alt_status = "GREEN"
+    elif len(yellow_alts) >= 2:
+        y1, y2 = yellow_alts[0], yellow_alts[1]
+        tdfs = [t for t in (y1["tdf"], y2["tdf"]) if t is not None]
+        recommended_tdf = max(tdfs) if tdfs else None
+        tdf_part = f" | TDF {recommended_tdf}" if recommended_tdf is not None else ""
+        recommended_alt_text = f"{y1['icao']} + {y2['icao']}{tdf_part}"
+        recommended_alt_status = "YELLOW"
+
+    # Full-screen red alert ONLY if PRI 0 cannot land right now (i.e. status is NOT_OK / NO_DATA, NOT when GREEN or YELLOW)
+    pri_zero_apt = next((a for a in evaluated_airports if a["is_pri_zero"]), None)
+    pri_zero_not_ok = bool(pri_zero_apt and pri_zero_apt["current_status"] not in ("OK", "YELLOW"))
+
+    return {
+        "generated_at_utc": now_utc.strftime("%d/%m/%Y %H:%M:%SZ"),
+        "last_internet_fetch_utc": snap["last_fetch_utc"],
+        "next_refresh_in_sec": snap["next_refresh_in_sec"],
+        "refresh_interval_sec": REFRESH_INTERVAL_SEC,
+        "timeline_hours": [{"hour": s[0].strftime("%H:%M"), "day": s[0].strftime("%d/%m")} for s in slots],
+        "max_xwind_kt": DEFAULT_MAX_XWIND_KT,
+        "horizon_hours": HORIZON_HOURS,
+        "best_alternate_now": recommended_alt_text,
+        "recommended_alt_status": recommended_alt_status,
+        "recommended_tdf": recommended_tdf,
+        "pri_zero_icao": pri_zero_apt["icao"] if pri_zero_apt else None,
+        "pri_zero_not_ok": pri_zero_not_ok,
+        "pri0_sma15_req": pri0_sma15_req,
+        "state_version": state_version,
+        "excel_path": os.path.abspath(EXCEL_PATH),
+        "airports": evaluated_airports,
+    }
+
+
+@app.route("/")
+def index():
+    log_verbose("HTTP", "GET / -> rendering index.html")
+    return render_template("index.html")
+
+
+@app.route("/favicon.ico")
+def favicon():
+    return "", 204
+
+
+@app.route("/api/events")
+def api_events():
+    """Server-Sent Events endpoint for instant real-time sync across all connected PCs."""
+    def event_stream():
+        q: queue.Queue = queue.Queue(maxsize=20)
+        with SSE_LOCK:
+            SSE_SUBSCRIBERS.append(q)
+        try:
+            # Send initial version immediately
+            with STATE_LOCK:
+                init_ver = STATE_VERSION
+            yield f"data: {json.dumps({'version': init_ver})}\n\n"
+            while True:
+                try:
+                    msg = q.get(timeout=20)
+                    yield f"data: {msg}\n\n"
+                except queue.Empty:
+                    yield ": keepalive\n\n"
+        finally:
+            with SSE_LOCK:
+                if q in SSE_SUBSCRIBERS:
+                    SSE_SUBSCRIBERS.remove(q)
+
+    return Response(
+        stream_with_context(event_stream()),
+        mimetype="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
+
+
+@app.route("/api/status", methods=["GET", "POST"])
+def api_status():
+    if request.method == "POST":
+        payload = request.get_json(silent=True) or {}
+        force_download = bool(payload.get("force_download", False))
+    else:
+        force_download = request.args.get("force_download", "false").lower() == "true"
+
+    try:
+        data = build_full_assessment(force_download=force_download)
+        if force_download:
+            broadcast_state_change()
+        log_verbose("API", f"/api/status OK -> aeroporti={len(data['airports'])}, RECOMMENDED_ALT='{data['best_alternate_now']}', ver={data['state_version']}")
+        return jsonify(data)
+    except Exception as e:
+        import traceback
+        log_verbose("API_ERROR", f"Errore in /api/status: {e}\n{traceback.format_exc()}")
+        return jsonify({"error": str(e), "airports": []}), 500
+
+
+@app.route("/api/toggle_als", methods=["POST"])
+def api_toggle_als():
+    payload = request.get_json(silent=True) or {}
+    icao = str(payload.get("icao", "")).strip().upper()
+    if icao:
+        with STATE_LOCK:
+            SHARED_ALS_BY_AIRPORT[icao] = not SHARED_ALS_BY_AIRPORT.get(icao, False)
+        broadcast_state_change()
+    return jsonify(build_full_assessment(force_download=False))
+
+
+@app.route("/api/toggle_proc", methods=["POST"])
+def api_toggle_proc():
+    payload = request.get_json(silent=True) or {}
+    icao = str(payload.get("icao", "")).strip().upper()
+    proc_key = str(payload.get("proc_key", "")).strip()
+    if icao and proc_key:
+        with STATE_LOCK:
+            s = SHARED_DISABLED_PROCS.setdefault(icao, set())
+            if proc_key in s:
+                s.remove(proc_key)
+                if not s:
+                    SHARED_DISABLED_PROCS.pop(icao, None)
+            else:
+                s.add(proc_key)
+        broadcast_state_change()
+    return jsonify(build_full_assessment(force_download=False))
+
+
+@app.route("/api/set_override", methods=["POST"])
+def api_set_override():
+    payload = request.get_json(silent=True) or {}
+    icao = str(payload.get("icao", "")).strip().upper()
+    if icao:
+        metar = str(payload.get("metar", "")).strip()
+        taf = str(payload.get("taf", "")).strip()
+        snowtam = str(payload.get("snowtam", "")).strip()
+        with STATE_LOCK:
+            if metar or taf or snowtam:
+                SHARED_OVERRIDES[icao] = {"metar": metar, "taf": taf, "snowtam": snowtam}
+            else:
+                SHARED_OVERRIDES.pop(icao, None)
+        broadcast_state_change()
+    return jsonify(build_full_assessment(force_download=False))
+
+
+@app.route("/api/clear_override", methods=["POST"])
+def api_clear_override():
+    payload = request.get_json(silent=True) or {}
+    icao = str(payload.get("icao", "")).strip().upper()
+    if icao:
+        with STATE_LOCK:
+            SHARED_OVERRIDES.pop(icao, None)
+        broadcast_state_change()
+    return jsonify(build_full_assessment(force_download=False))
+
+
+if __name__ == "__main__":
+    ensure_background_poller()
+    app.run(host="0.0.0.0", port=5000, debug=False, threaded=True)
