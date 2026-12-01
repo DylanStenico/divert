@@ -925,7 +925,7 @@ def fetch_live_metar_taf(icaos: List[str]) -> Dict[str, Dict[str, Optional[str]]
         txt = _fetch_text_resilient(
             f"https://aviationweather.gov/api/data/metar?ids={ids_param}&format=raw",
             headers_dict=headers,
-            timeout=8,
+            timeout=12,
         )
         if txt:
             for line in txt.splitlines():
@@ -940,7 +940,7 @@ def fetch_live_metar_taf(icaos: List[str]) -> Dict[str, Dict[str, Optional[str]]
         txt = _fetch_text_resilient(
             f"https://aviationweather.gov/api/data/taf?ids={ids_param}&format=raw",
             headers_dict=headers,
-            timeout=8,
+            timeout=12,
         )
         if txt:
             blocks = re.split(r"\n(?=TAF\s+|(?:" + "|".join(icaos) + r")\s+)", txt)
@@ -952,7 +952,7 @@ def fetch_live_metar_taf(icaos: List[str]) -> Dict[str, Dict[str, Optional[str]]
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         futs = [pool.submit(_get_metars), pool.submit(_get_tafs)]
-        for fut in as_completed(futs, timeout=12):
+        for fut in as_completed(futs, timeout=16):
             try:
                 fut.result()
             except Exception as e:

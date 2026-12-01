@@ -1,7 +1,9 @@
 import os
 import re
 import sys
+import gzip
 import hmac
+import uuid
 import math
 import time
 import queue
@@ -161,13 +163,13 @@ class LiveDataCache:
         self.live_snowtams: Dict[str, Dict[str, Any]] = {}
         self.fetch_in_progress: bool = False
 
-    def refresh_now(self, icaos: List[str], force: bool = False) -> None:
+    def refresh_now(self, icaos: List[str], force: bool = False) -> bool:
         with self._lock:
             now_mono = time.monotonic()
             if not force and self.last_fetch_utc is not None and (now_mono - self.last_fetch_mono) < REFRESH_INTERVAL_SEC:
-                return
+                return False
             if self.fetch_in_progress:
-                return
+                return False
             self.fetch_in_progress = True
 
         log_verbose("FETCH", f"Avvio download METAR/TAF/SNOWTAM per {len(icaos)} aeroporti: {icaos}")
@@ -197,6 +199,7 @@ class LiveDataCache:
                     self.live_snowtams = {i: {"raw_snowtams": [], "status": "OFFLINE", "note": "Feed non disp."} for i in icaos}
                 self.last_fetch_utc = now_utc
                 self.last_fetch_mono = time.monotonic()
+            return True
         finally:
             with self._lock:
                 self.fetch_in_progress = False
@@ -223,13 +226,19 @@ class LiveDataCache:
             }
             last_dt = self.last_fetch_utc
             age_sec = int(time.monotonic() - self.last_fetch_mono) if last_dt else None
+            in_prog = self.fetch_in_progress
+
+        next_ref = max(0, REFRESH_INTERVAL_SEC - age_sec) if age_sec is not None else 0
+        if in_prog and next_ref < 5:
+            next_ref = 5
 
         return {
             "live_wx": wx_copy,
             "live_snowtams": snow_copy,
             "last_fetch_utc": last_dt.strftime("%d/%m/%Y %H:%M:%SZ") if last_dt else "Mai scaricato",
             "cache_age_sec": age_sec,
-            "next_refresh_in_sec": max(0, REFRESH_INTERVAL_SEC - age_sec) if age_sec is not None else 0,
+            "next_refresh_in_sec": next_ref,
+            "fetch_in_progress": in_prog,
         }
 
 
@@ -244,7 +253,12 @@ SHARED_DISABLED_PROCS: Dict[str, set] = {}
 STATE_VERSION: int = 1
 
 SSE_LOCK = threading.Lock()
-SSE_SUBSCRIBERS: List[queue.Queue] = []
+SSE_SUBSCRIBERS: Dict[str, queue.Queue] = {}
+_CID_RE = re.compile(r"^[A-Za-z0-9_-]{4,48}$")
+
+ASSESSMENT_CACHE_LOCK = threading.Lock()
+_ASSESSMENT_CACHE_KEY: Optional[Tuple[int, int]] = None
+_ASSESSMENT_CACHE_DATA: Optional[Dict[str, Any]] = None
 
 
 def make_proc_key(proc: Dict[str, Any]) -> str:
@@ -259,15 +273,14 @@ def broadcast_state_change() -> int:
         ver = STATE_VERSION
     payload = json.dumps({"version": ver})
     with SSE_LOCK:
-        dead = []
-        for q in SSE_SUBSCRIBERS:
+        dead_cids = []
+        for cid, q in SSE_SUBSCRIBERS.items():
             try:
                 q.put_nowait(payload)
             except queue.Full:
-                dead.append(q)
-        for q in dead:
-            if q in SSE_SUBSCRIBERS:
-                SSE_SUBSCRIBERS.remove(q)
+                dead_cids.append(cid)
+        for cid in dead_cids:
+            SSE_SUBSCRIBERS.pop(cid, None)
     return ver
 
 
@@ -291,8 +304,8 @@ def _background_poller() -> None:
                 airports, _ = load_airports_from_excel(EXCEL_PATH)
                 icaos = [a["icao"] for a in airports]
                 if icaos:
-                    CACHE.refresh_now(icaos, force=False)
-                    broadcast_state_change()
+                    if CACHE.refresh_now(icaos, force=False):
+                        broadcast_state_change()
         except Exception:
             pass
 
@@ -338,7 +351,11 @@ def _parse_vis_meters_opt(val: Any) -> Optional[int]:
         return None
 
 
-def load_airports_from_excel(filepath: str = EXCEL_PATH) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
+EXCEL_CACHE_LOCK = threading.Lock()
+_EXCEL_CACHE: Optional[Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]] = None
+
+
+def _read_airports_from_excel_disk(filepath: str = EXCEL_PATH) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
     """
     Reads first sheet of LUT ALT DESIG. v1.1.xlsx starting from Row 4:
       Col B (2): PRI
@@ -456,6 +473,17 @@ def load_airports_from_excel(filepath: str = EXCEL_PATH) -> Tuple[List[Dict[str,
     return sorted_airports, pri0_sma15_req
 
 
+
+
+def load_airports_from_excel(filepath: str = EXCEL_PATH) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """Carica il file Excel una sola volta in RAM all'avvio (nessuna rilettura a runtime)."""
+    global _EXCEL_CACHE
+    if _EXCEL_CACHE is not None:
+        return _EXCEL_CACHE
+    with EXCEL_CACHE_LOCK:
+        if _EXCEL_CACHE is None:
+            _EXCEL_CACHE = _read_airports_from_excel_disk(filepath)
+        return _EXCEL_CACHE
 def compute_until_badge(slots_list: List[Dict[str, Any]], slot_bounds: List[tuple]) -> str:
     if not slots_list:
         return "N.A."
@@ -904,25 +932,37 @@ def _collect_airport_sig_wx(
 
 
 def build_full_assessment(force_download: bool = False) -> Dict[str, Any]:
+    global _ASSESSMENT_CACHE_KEY, _ASSESSMENT_CACHE_DATA
     ensure_background_poller()
     now_utc = datetime.datetime.now(datetime.timezone.utc)
-    timeline_start = now_utc.replace(minute=0, second=0, microsecond=0)
-    slots = [
-        (timeline_start + datetime.timedelta(hours=h), timeline_start + datetime.timedelta(hours=h + 1))
-        for h in range(HORIZON_HOURS)
-    ]
 
     airports, pri0_sma15_req = load_airports_from_excel(EXCEL_PATH)
     icaos = [a["icao"] for a in airports]
 
     if force_download or CACHE.is_expired():
-        CACHE.refresh_now(icaos, force=force_download)
+        if CACHE.refresh_now(icaos, force=force_download):
+            broadcast_state_change()
 
     snap = CACHE.snapshot(icaos)
+    als_by_airport, disabled_procs_map, state_version = get_shared_state_snapshot()
+
+    minute_bucket = int(now_utc.timestamp() // 60)
+    cache_key = (state_version, minute_bucket)
+    with ASSESSMENT_CACHE_LOCK:
+        if _ASSESSMENT_CACHE_KEY == cache_key and _ASSESSMENT_CACHE_DATA is not None:
+            cached = dict(_ASSESSMENT_CACHE_DATA)
+            cached["generated_at_utc"] = now_utc.strftime("%d/%m/%Y %H:%M:%SZ")
+            cached["next_refresh_in_sec"] = snap["next_refresh_in_sec"]
+            cached["fetch_in_progress"] = snap["fetch_in_progress"]
+            return cached
+
+    timeline_start = now_utc.replace(minute=0, second=0, microsecond=0)
+    slots = [
+        (timeline_start + datetime.timedelta(hours=h), timeline_start + datetime.timedelta(hours=h + 1))
+        for h in range(HORIZON_HOURS)
+    ]
     live_wx = snap["live_wx"]
     live_snowtams = snap["live_snowtams"]
-
-    als_by_airport, disabled_procs_map, state_version = get_shared_state_snapshot()
 
     evaluated_airports = []
 
@@ -1246,10 +1286,11 @@ def build_full_assessment(force_download: bool = False) -> Dict[str, Any]:
     pri_zero_apt = next((a for a in evaluated_airports if a["is_pri_zero"]), None)
     pri_zero_not_ok = bool(pri_zero_apt and pri_zero_apt["current_status"] not in ("OK", "YELLOW"))
 
-    return {
+    result_obj = {
         "generated_at_utc": now_utc.strftime("%d/%m/%Y %H:%M:%SZ"),
         "last_internet_fetch_utc": snap["last_fetch_utc"],
         "next_refresh_in_sec": snap["next_refresh_in_sec"],
+        "fetch_in_progress": snap["fetch_in_progress"],
         "refresh_interval_sec": REFRESH_INTERVAL_SEC,
         "timeline_hours": [{"hour": s[0].strftime("%H:%M"), "day": s[0].strftime("%d/%m")} for s in slots],
         "max_xwind_kt": DEFAULT_MAX_XWIND_KT,
@@ -1263,17 +1304,42 @@ def build_full_assessment(force_download: bool = False) -> Dict[str, Any]:
         "state_version": state_version,
         "airports": evaluated_airports,
     }
+    with ASSESSMENT_CACHE_LOCK:
+        _ASSESSMENT_CACHE_KEY = cache_key
+        _ASSESSMENT_CACHE_DATA = result_obj
+    return result_obj
 
 
 @app.after_request
-def add_security_headers(response):
-    """Hardening HTTP headers per protezione clickjacking, MIME sniffing e referrer leak."""
+def add_security_headers_and_gzip(response):
+    """Hardening HTTP headers + compressione Gzip automatica per risposte JSON/HTML."""
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
-    if request.path.startswith("/api/"):
+    if request.path.startswith("/api/") and response.mimetype != "text/event-stream":
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+
+    # Comprimi in Gzip risposte JSON/HTML >= 1KB (riduce /api/status da ~970KB a ~35KB)
+    try:
+        accept_enc = request.headers.get("Accept-Encoding", "").lower()
+        if (
+            response.status_code == 200
+            and not getattr(response, "direct_passthrough", False)
+            and response.mimetype in ("application/json", "text/html", "text/css", "application/javascript")
+            and "gzip" in accept_enc
+            and "Content-Encoding" not in response.headers
+            and hasattr(response, "get_data")
+        ):
+            raw_data = response.get_data()
+            if raw_data and len(raw_data) >= 1024:
+                gz_data = gzip.compress(raw_data, compresslevel=6)
+                response.set_data(gz_data)
+                response.headers["Content-Encoding"] = "gzip"
+                response.headers["Vary"] = "Accept-Encoding"
+                response.headers["Content-Length"] = str(len(gz_data))
+    except Exception:
+        pass
     return response
 
 
@@ -1289,16 +1355,25 @@ def favicon():
 
 @app.route("/api/events")
 def api_events():
-    """Server-Sent Events endpoint (max 8 client contemporanei)."""
+    """Server-Sent Events endpoint (max 8 client contemporanei, deduplica per tab cid, keepalive 10s)."""
+    raw_cid = (request.args.get("cid") or "").strip()
+    cid = raw_cid if _CID_RE.match(raw_cid) else f"anon-{uuid.uuid4().hex[:12]}"
+
     with SSE_LOCK:
+        old_q = SSE_SUBSCRIBERS.pop(cid, None)
+        if old_q is not None:
+            try:
+                old_q.put_nowait(None)
+            except queue.Full:
+                pass
         if len(SSE_SUBSCRIBERS) >= MAX_SSE_CLIENTS:
             audit_event("SSE_REJECTED", f"ACTIVE={len(SSE_SUBSCRIBERS)}/{MAX_SSE_CLIENTS}")
             return jsonify({"error": f"Limite massimo di {MAX_SSE_CLIENTS} client contemporanei raggiunto."}), 429
         q: queue.Queue = queue.Queue(maxsize=20)
-        SSE_SUBSCRIBERS.append(q)
+        SSE_SUBSCRIBERS[cid] = q
         active_now = len(SSE_SUBSCRIBERS)
 
-    log_verbose("SSE", f"Client connesso ({active_now}/{MAX_SSE_CLIENTS}) da IP={get_client_ip()}")
+    log_verbose("SSE", f"Client connesso ({active_now}/{MAX_SSE_CLIENTS}) cid={cid[:12]} IP={get_client_ip()}")
 
     def event_stream():
         try:
@@ -1307,16 +1382,18 @@ def api_events():
             yield f"data: {json.dumps({'version': init_ver})}\n\n"
             while True:
                 try:
-                    msg = q.get(timeout=20)
+                    msg = q.get(timeout=10)
+                    if msg is None:
+                        break
                     yield f"data: {msg}\n\n"
                 except queue.Empty:
                     yield ": keepalive\n\n"
         finally:
             with SSE_LOCK:
-                if q in SSE_SUBSCRIBERS:
-                    SSE_SUBSCRIBERS.remove(q)
+                if SSE_SUBSCRIBERS.get(cid) is q:
+                    SSE_SUBSCRIBERS.pop(cid, None)
                 rem_now = len(SSE_SUBSCRIBERS)
-            log_verbose("SSE", f"Client disconnesso ({rem_now}/{MAX_SSE_CLIENTS})")
+            log_verbose("SSE", f"Client disconnesso ({rem_now}/{MAX_SSE_CLIENTS}) cid={cid[:12]}")
 
     return Response(
         stream_with_context(event_stream()),
@@ -1354,8 +1431,6 @@ def api_status():
 
     try:
         data = build_full_assessment(force_download=force_download)
-        if force_download:
-            broadcast_state_change()
         return jsonify(data)
     except Exception as e:
         import traceback
