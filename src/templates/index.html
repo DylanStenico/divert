@@ -592,29 +592,113 @@
     .p-cell.NOT_OK { background: var(--red-solid); }
     .p-cell.NO_DATA { background: #475569; color: #cbd5e1; }
 
-    .override-box {
+    .btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+    .pin-status-btn {
+      background: var(--bg-main);
+      border: 1px solid var(--border);
+      color: #94a3b8;
+      padding: 4px 9px;
+      border-radius: 6px;
+      font-size: 0.73rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .pin-status-btn.unlocked {
+      border-color: var(--green);
+      background: var(--green-bg);
+      color: #6ee7b7;
+    }
+
+    /* Toast notification */
+    #statusToast {
+      position: fixed;
+      bottom: 16px;
+      right: 16px;
       display: none;
-      margin-top: 10px;
-      padding-top: 10px;
-      border-top: 1px solid var(--border);
+      background: #0f172a;
+      border: 1px solid var(--accent);
+      color: #f8fafc;
+      padding: 9px 14px;
+      border-radius: 8px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      z-index: 10000;
+      box-shadow: 0 10px 26px rgba(0,0,0,0.75);
+      max-width: min(380px, calc(100vw - 24px));
     }
-    .override-box.open { display: block; }
-    .override-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-      gap: 8px;
-      margin-top: 6px;
+    #statusToast.warn {
+      border-color: var(--amber);
+      color: #fde68a;
     }
-    .override-grid textarea {
+    #statusToast.err {
+      border-color: var(--red);
+      color: #fecaca;
+    }
+
+    /* Operational PIN Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(5, 9, 18, 0.78);
+      backdrop-filter: blur(3px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 10001;
+    }
+    .modal-backdrop.open {
+      display: flex;
+    }
+    .modal-card {
+      background: var(--bg-card);
+      border: 1px solid var(--accent);
+      border-radius: 10px;
+      padding: 16px 18px;
       width: 100%;
-      height: 52px;
+      max-width: 360px;
+      box-shadow: 0 16px 36px rgba(0,0,0,0.8);
+    }
+    .modal-card h3 {
+      font-size: 0.95rem;
+      color: #fff;
+      margin-bottom: 6px;
+    }
+    .modal-card p {
+      font-size: 0.76rem;
+      color: var(--text-muted);
+      margin-bottom: 10px;
+    }
+    .modal-input {
+      width: 100%;
       background: var(--bg-main);
       border: 1px solid var(--border);
       color: #fff;
+      padding: 8px 10px;
+      border-radius: 6px;
+      font-size: 0.95rem;
+      letter-spacing: 2px;
       font-family: monospace;
+      margin-bottom: 8px;
+    }
+    .modal-input:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+    .modal-err {
+      color: #fca5a5;
       font-size: 0.74rem;
-      padding: 5px;
-      border-radius: 5px;
+      font-weight: 700;
+      min-height: 18px;
+      margin-bottom: 8px;
+    }
+    .modal-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
     }
 
     #tooltip {
@@ -882,7 +966,7 @@
       }
       .detail-top > div:last-child {
         display: grid;
-        grid-template-columns: 1fr 1fr;
+        grid-template-columns: 1fr;
         gap: 6px;
       }
       .detail-top .als-mini-btn,
@@ -1064,8 +1148,9 @@
       </div>
     </div>
     <div class="top-right">
-      <div class="info-chip">Auto-check: <strong>5m</strong> (<span id="nextRefreshCd">--</span>) &bull; Fetch: <span id="lastFetchTime">--</span></div>
-      <button class="btn" onclick="fetchAssessment(true)">🔄 Forza Download</button>
+      <div class="info-chip">Auto-check: <strong>5m</strong> (<span id="nextRefreshCd">--</span>) &bull; Fetch: <span id="lastFetchTime">--</span><span id="sseStatusNote"></span></div>
+      <button class="btn" id="updateNowBtn" onclick="fetchAssessment(true)">🔄 Update NOW</button>
+      <button class="pin-status-btn" id="pinStatusBtn" onclick="handlePinBadgeClick()" title="Gestisci PIN operativo">🔒 PIN</button>
       <div id="bestAltBadge" class="best-badge">Caricamento...</div>
     </div>
   </div>
@@ -1107,15 +1192,119 @@
   <!-- DETAILED INSPECTOR FOR SELECTED AIRPORT -->
   <div class="detail-panel" id="detailPanel"></div>
   <div id="tooltip"></div>
+  <div id="statusToast"></div>
+
+  <div class="modal-backdrop" id="pinModal" onclick="if(event.target===this) closePinModal()">
+    <div class="modal-card">
+      <h3>🔒 PIN Operativo Richiesto</h3>
+      <p>Inserisci il PIN condiviso per modificare lo stato operativo (ALS OUT / Procedure ATC). L'operazione verrà registrata nel log di audit.</p>
+      <input type="password" id="pinInput" class="modal-input" placeholder="••••" autocomplete="off" onkeydown="if(event.key==='Enter') submitPinModal(); if(event.key==='Escape') closePinModal();" />
+      <div class="modal-err" id="pinErrorMsg"></div>
+      <div class="modal-actions">
+        <button class="btn btn-secondary" onclick="closePinModal()">Annulla</button>
+        <button class="btn" onclick="submitPinModal()">Conferma PIN</button>
+      </div>
+    </div>
+  </div>
 
   <script>
     let latestData = null;
     let selectedIcao = null;
     let currentStateVersion = 0;
     let nextRefreshSec = 300;
+    let updateCooldownSec = 0;
+    let pendingProtectedAction = null;
+    let sseFallbackTimer = null;
+
+    const PIN_STORAGE_KEY = "divert_operational_pin";
+
+    function getSavedPin() {
+      try {
+        return sessionStorage.getItem(PIN_STORAGE_KEY) || "";
+      } catch (e) {
+        return "";
+      }
+    }
+
+    function setSavedPin(pin) {
+      try {
+        if (pin) {
+          sessionStorage.setItem(PIN_STORAGE_KEY, pin);
+        } else {
+          sessionStorage.removeItem(PIN_STORAGE_KEY);
+        }
+      } catch (e) {}
+      updatePinBadgeUI();
+    }
+
+    function updatePinBadgeUI() {
+      const btn = document.getElementById("pinStatusBtn");
+      if (!btn) return;
+      if (getSavedPin()) {
+        btn.className = "pin-status-btn unlocked";
+        btn.textContent = "🔓 PIN OK";
+        btn.title = "Sessione sbloccata (clicca per bloccare)";
+      } else {
+        btn.className = "pin-status-btn";
+        btn.textContent = "🔒 PIN";
+        btn.title = "Clicca per inserire il PIN operativo";
+      }
+    }
+
+    function handlePinBadgeClick() {
+      if (getSavedPin()) {
+        setSavedPin("");
+        showToast("Sessione bloccata (PIN rimosso).", "warn");
+      } else {
+        openPinModal(null, "");
+      }
+    }
+
+    let toastTimer = null;
+    function showToast(msg, level = "info") {
+      const el = document.getElementById("statusToast");
+      if (!el) return;
+      el.textContent = msg;
+      el.className = level === "warn" ? "warn" : (level === "err" ? "err" : "");
+      el.style.display = "block";
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        el.style.display = "none";
+      }, 4200);
+    }
+
+    function openPinModal(actionObj, errMsg = "") {
+      pendingProtectedAction = actionObj;
+      document.getElementById("pinErrorMsg").textContent = errMsg;
+      const inp = document.getElementById("pinInput");
+      inp.value = "";
+      document.getElementById("pinModal").classList.add("open");
+      setTimeout(() => inp.focus(), 30);
+    }
+
+    function closePinModal() {
+      pendingProtectedAction = null;
+      document.getElementById("pinErrorMsg").textContent = "";
+      document.getElementById("pinModal").classList.remove("open");
+    }
+
+    async function submitPinModal() {
+      const pinVal = document.getElementById("pinInput").value.trim();
+      if (!pinVal) {
+        document.getElementById("pinErrorMsg").textContent = "Inserisci il PIN operativo.";
+        return;
+      }
+      const actionToRun = pendingProtectedAction;
+      if (!actionToRun) {
+        setSavedPin(pinVal);
+        closePinModal();
+        showToast("PIN salvato per questa sessione.");
+        return;
+      }
+      await postProtectedAction(actionToRun.url, actionToRun.bodyObj, pinVal, true);
+    }
 
     function applyServerData(data) {
-      console.log("[DASHBOARD] Dati ricevuti:", data);
       latestData = data;
       if (typeof data.state_version === "number") {
         currentStateVersion = data.state_version;
@@ -1126,22 +1315,47 @@
       renderAll(data);
     }
 
-    async function postAction(url, bodyObj) {
+    async function postProtectedAction(url, bodyObj, explicitPin = null, fromModal = false) {
+      const pin = explicitPin !== null ? explicitPin : getSavedPin();
+      if (!pin) {
+        openPinModal({ url, bodyObj }, "");
+        return;
+      }
       try {
         const res = await fetch(url, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(bodyObj || {})
+          headers: {
+            "Content-Type": "application/json",
+            "X-Operational-Pin": pin
+          },
+          body: JSON.stringify(Object.assign({}, bodyObj || {}, { pin: pin }))
         });
         const data = await res.json();
+        if (!res.ok) {
+          if (res.status === 401 || res.status === 503) {
+            setSavedPin("");
+            openPinModal({ url, bodyObj }, data.error || "PIN non valido.");
+          } else {
+            if (fromModal) closePinModal();
+            showToast(data.error || "Operazione non consentita.", "err");
+          }
+          return;
+        }
+        setSavedPin(pin);
+        if (fromModal) closePinModal();
         applyServerData(data);
+        showToast("Stato operativo aggiornato.");
       } catch (err) {
-        document.getElementById("lastFetchTime").textContent = "Errore: " + err;
+        if (fromModal) {
+          document.getElementById("pinErrorMsg").textContent = "Errore di rete: " + err;
+        } else {
+          showToast("Errore di rete: " + err, "err");
+        }
       }
     }
 
     function toggleProcedureAtc(icao, procKey) {
-      postAction("/api/toggle_proc", { icao: icao, proc_key: procKey });
+      postProtectedAction("/api/toggle_proc", { icao: icao, proc_key: procKey });
     }
 
     function selectAirport(icao) {
@@ -1151,31 +1365,21 @@
 
     function toggleAirportAls(e, icao) {
       if (e) e.stopPropagation();
-      postAction("/api/toggle_als", { icao: icao });
+      postProtectedAction("/api/toggle_als", { icao: icao });
     }
 
-    function toggleOverridePanel(icao) {
-      const el = document.getElementById("ovr-" + icao);
-      if (el) el.classList.toggle("open");
-    }
-
-    function saveOverrideAndRefresh(icao) {
-      postAction("/api/set_override", {
-        icao: icao,
-        metar: document.getElementById("ovr-metar-" + icao).value,
-        taf: document.getElementById("ovr-taf-" + icao).value,
-        snowtam: document.getElementById("ovr-snowtam-" + icao).value
-      });
-    }
-
-    function clearOverrideAndRefresh(icao) {
-      postAction("/api/clear_override", { icao: icao });
-    }
-
-    // Real-time Server-Sent Events (SSE) listener for instant sync across all connected PCs
+    // Real-time Server-Sent Events (SSE) listener (max 8 concurrent clients on server)
     function initRealtimeSync() {
       if (!window.EventSource) return;
       const evtSource = new EventSource("/api/events");
+      evtSource.onopen = () => {
+        const noteEl = document.getElementById("sseStatusNote");
+        if (noteEl) noteEl.textContent = "";
+        if (sseFallbackTimer) {
+          clearInterval(sseFallbackTimer);
+          sseFallbackTimer = null;
+        }
+      };
       evtSource.onmessage = (event) => {
         try {
           const msg = JSON.parse(event.data);
@@ -1183,6 +1387,15 @@
             fetchAssessment(false);
           }
         } catch (e) {}
+      };
+      evtSource.onerror = () => {
+        evtSource.close();
+        const noteEl = document.getElementById("sseStatusNote");
+        if (noteEl) noteEl.textContent = " • Sync: 30s";
+        if (!sseFallbackTimer) {
+          sseFallbackTimer = setInterval(() => fetchAssessment(false), 30000);
+        }
+        setTimeout(initRealtimeSync, 20000);
       };
     }
 
@@ -1302,9 +1515,25 @@
       }
     }, true);
 
+    function updateNowButtonUI() {
+      const btn = document.getElementById("updateNowBtn");
+      if (!btn) return;
+      if (updateCooldownSec > 0) {
+        btn.disabled = true;
+        btn.textContent = `🔄 Update NOW (${updateCooldownSec}s)`;
+      } else {
+        btn.disabled = false;
+        btn.textContent = "🔄 Update NOW";
+      }
+    }
+
     async function fetchAssessment(forceDownload = false) {
       if (forceDownload) {
-        document.getElementById("lastFetchTime").textContent = "Download...";
+        if (updateCooldownSec > 0) {
+          showToast(`Attendi ${updateCooldownSec}s prima di un nuovo Update NOW.`, "warn");
+          return;
+        }
+        document.getElementById("lastFetchTime").textContent = "Updating...";
       }
       try {
         const res = await fetch("/api/status", {
@@ -1313,6 +1542,22 @@
           body: JSON.stringify({ force_download: forceDownload })
         });
         const data = await res.json();
+        if (!res.ok) {
+          if (res.status === 429 && data.retry_after_sec) {
+            updateCooldownSec = Math.max(updateCooldownSec, Number(data.retry_after_sec));
+            updateNowButtonUI();
+          }
+          if (latestData && latestData.last_internet_fetch_utc) {
+            document.getElementById("lastFetchTime").textContent = latestData.last_internet_fetch_utc;
+          }
+          showToast(data.error || "Richiesta non disponibile.", "warn");
+          return;
+        }
+        if (forceDownload) {
+          updateCooldownSec = 30;
+          updateNowButtonUI();
+          showToast("Dati meteo aggiornati.");
+        }
         applyServerData(data);
       } catch (err) {
         document.getElementById("lastFetchTime").textContent = "Errore: " + err;
@@ -1327,6 +1572,10 @@
     }
 
     setInterval(() => {
+      if (updateCooldownSec > 0) {
+        updateCooldownSec -= 1;
+        updateNowButtonUI();
+      }
       if (nextRefreshSec > 0) {
         nextRefreshSec -= 1;
         document.getElementById("nextRefreshCd").textContent = formatCountdown(nextRefreshSec);
@@ -1388,7 +1637,7 @@
       tbody.innerHTML = "";
 
       if (!data.airports || data.airports.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="9" style="padding:14px;color:#fca5a5;font-weight:700;">⚠️ Nessun aeroporto caricato dal file Excel (${data.excel_path || "N/D"}). Controlla il terminale Python e verifica che nella cartella sia presente 'LUT ALT DESIG. v1.1.xlsx'.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="9" style="padding:14px;color:#fca5a5;font-weight:700;">⚠️ Nessun aeroporto caricato dal file Excel. Verifica che nel repository sia presente 'LUT ALT DESIG. v1.1.xlsx'.</td></tr>`;
         document.getElementById("detailPanel").innerHTML = "";
         return;
       }
@@ -1700,7 +1949,6 @@
             <button class="als-mini-btn ${isAlsOut ? "active" : ""}" style="padding:5px 10px;" onclick="toggleAirportAls(event, '${apt.icao}')">
               ${isAlsOut ? "⚠️ ALS OUT: ATTIVO" : "Simula ALS OUT"}
             </button>
-            <button class="btn btn-secondary" onclick="toggleOverridePanel('${apt.icao}')">✏️ Override / Simula</button>
           </div>
         </div>
 
@@ -1709,19 +1957,6 @@
           <div><strong>TAF (${apt.taf ? apt.taf.issue_time_str : "N.A."}):</strong> ${apt.taf ? apt.taf.raw : "N.A."}</div>
           ${snowLine}
           ${sigWxLine}
-        </div>
-
-        <div class="override-box" id="ovr-${apt.icao}">
-          <div style="font-size:0.76rem;font-weight:700;color:var(--accent);">Override locale in memoria per ${apt.icao}:</div>
-          <div class="override-grid">
-            <textarea id="ovr-metar-${apt.icao}" placeholder="METAR manuale...">${apt.raw_metar_input || ""}</textarea>
-            <textarea id="ovr-taf-${apt.icao}" placeholder="TAF manuale...">${apt.raw_taf_input || ""}</textarea>
-            <textarea id="ovr-snowtam-${apt.icao}" placeholder="SNOWTAM / NOTAM manuale...">${apt.raw_snowtam_input || ""}</textarea>
-          </div>
-          <div style="margin-top:6px;display:flex;gap:8px;">
-            <button class="btn" onclick="saveOverrideAndRefresh('${apt.icao}')">Applica</button>
-            <button class="btn btn-secondary" onclick="clearOverrideAndRefresh('${apt.icao}')">Ripristina</button>
-          </div>
         </div>
 
         <div style="font-size:0.72rem;color:var(--text-muted);margin-bottom:4px;font-weight:700;">BARRA TEMPORALE AEROPORTO 24H (UTC)</div>
@@ -1746,6 +1981,7 @@
       `;
     }
 
+    updatePinBadgeUI();
     initRealtimeSync();
     fetchAssessment(false);
   </script>
