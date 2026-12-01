@@ -792,22 +792,35 @@
       }
       .top-right {
         display: grid;
-        grid-template-columns: 1fr auto;
+        grid-template-columns: auto 1fr auto;
         gap: 6px;
         width: 100%;
+        align-items: center;
+      }
+      .link-pill {
+        grid-column: 1 / 2;
+        font-size: 0.68rem;
+        padding: 4px 7px;
+      }
+      .top-right .btn {
+        grid-column: 2 / 3;
+        padding: 6px 8px;
+        font-size: 0.72rem;
+        white-space: nowrap;
+        text-align: center;
+      }
+      .pin-status-btn {
+        grid-column: 3 / 4;
+        padding: 5px 8px;
+        font-size: 0.7rem;
       }
       .info-chip {
-        grid-column: 1 / 2;
+        grid-column: 1 / -1;
         font-size: 0.7rem;
         padding: 5px 8px;
         display: flex;
         align-items: center;
-      }
-      .top-right .btn {
-        grid-column: 2 / 3;
-        padding: 6px 10px;
-        font-size: 0.73rem;
-        white-space: nowrap;
+        justify-content: center;
       }
       .best-badge {
         grid-column: 1 / -1;
@@ -1133,6 +1146,201 @@
         max-width: calc(100vw - 20px);
       }
     }
+
+    /* ==========================================================================
+       BILATERAL LINK INDICATOR, REBOOT BANNER & FAIL-SAFE INTEGRITY OVERLAY
+       ========================================================================== */
+    .link-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 9px;
+      border-radius: 6px;
+      font-size: 0.72rem;
+      font-weight: 800;
+      letter-spacing: 0.3px;
+      border: 1px solid var(--green);
+      background: var(--green-bg);
+      color: #6ee7b7;
+      white-space: nowrap;
+    }
+    .link-pill .link-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #10b981;
+      box-shadow: 0 0 8px #10b981;
+      display: inline-block;
+    }
+    .link-pill.checking {
+      border-color: var(--amber);
+      background: var(--amber-bg);
+      color: #fde68a;
+    }
+    .link-pill.checking .link-dot {
+      background: #f59e0b;
+      box-shadow: 0 0 8px #f59e0b;
+    }
+    .link-pill.down {
+      border-color: var(--red);
+      background: var(--red-bg);
+      color: #fecaca;
+    }
+    .link-pill.down .link-dot {
+      background: #ef4444;
+      box-shadow: 0 0 8px #ef4444;
+    }
+
+    /* Server restart warning banner */
+    .reboot-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      background: rgba(245, 158, 11, 0.18);
+      border: 1px solid #f59e0b;
+      color: #fef3c7;
+      border-radius: 8px;
+      padding: 8px 12px;
+      margin-bottom: 10px;
+      font-size: 0.78rem;
+      font-weight: 700;
+    }
+    .reboot-banner.open {
+      display: flex;
+    }
+
+    /* Hard blur & disable underlying dashboard when integrity lock is active */
+    body.integrity-locked {
+      overflow: hidden;
+    }
+    body.integrity-locked .resume-card,
+    body.integrity-locked .detail-panel,
+    body.integrity-locked .topbar {
+      filter: blur(10px) grayscale(45%);
+      opacity: 0.16;
+      pointer-events: none;
+      user-select: none;
+    }
+
+    /* Non-dismissible full-screen fail-safe overlay */
+    #integrityOverlay {
+      position: fixed;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+      background: rgba(12, 5, 9, 0.90);
+      backdrop-filter: blur(10px);
+      z-index: 20000;
+    }
+    #integrityOverlay.open {
+      display: flex;
+    }
+    .integrity-card {
+      width: 100%;
+      max-width: 520px;
+      background: #170a0f;
+      border: 2px solid #ef4444;
+      border-radius: 12px;
+      padding: 20px 22px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.88), 0 0 32px rgba(239, 68, 68, 0.25);
+      color: #f8fafc;
+    }
+    .integrity-card.init-mode {
+      background: #0f172a;
+      border-color: #38bdf8;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.88), 0 0 28px rgba(56, 189, 248, 0.22);
+    }
+    .integrity-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 900;
+      letter-spacing: 0.8px;
+      text-transform: uppercase;
+      background: rgba(239, 68, 68, 0.22);
+      border: 1px solid #f87171;
+      color: #fecaca;
+      margin-bottom: 10px;
+    }
+    .integrity-card.init-mode .integrity-badge {
+      background: rgba(56, 189, 248, 0.20);
+      border-color: #38bdf8;
+      color: #bae6fd;
+    }
+    .integrity-title {
+      font-size: 1.15rem;
+      font-weight: 900;
+      color: #ffffff;
+      margin-bottom: 8px;
+      letter-spacing: 0.3px;
+    }
+    .integrity-desc {
+      font-size: 0.82rem;
+      color: #fecaca;
+      line-height: 1.45;
+      margin-bottom: 14px;
+    }
+    .integrity-card.init-mode .integrity-desc {
+      color: #cbd5e1;
+    }
+    .integrity-meta {
+      background: rgba(11, 17, 30, 0.82);
+      border: 1px solid rgba(239, 68, 68, 0.38);
+      border-radius: 8px;
+      padding: 10px 12px;
+      margin-bottom: 14px;
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 5px 12px;
+      font-family: "SFMono-Regular", Consolas, monospace;
+      font-size: 0.74rem;
+    }
+    .integrity-card.init-mode .integrity-meta {
+      border-color: rgba(56, 189, 248, 0.35);
+    }
+    .integrity-meta .im-k {
+      color: #94a3b8;
+      font-weight: 600;
+    }
+    .integrity-meta .im-v {
+      color: #f8fafc;
+      font-weight: 700;
+      text-align: right;
+      word-break: break-word;
+    }
+    .integrity-footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 0.75rem;
+      color: #cbd5e1;
+    }
+    .integrity-retry-btn {
+      background: #dc2626;
+      color: #fff;
+      border: 1px solid #f87171;
+      padding: 7px 14px;
+      border-radius: 6px;
+      font-weight: 800;
+      font-size: 0.78rem;
+      cursor: pointer;
+    }
+    .integrity-retry-btn:hover {
+      background: #b91c1c;
+    }
+    .integrity-card.init-mode .integrity-retry-btn {
+      background: #0284c7;
+      border-color: #38bdf8;
+    }
   </style>
 </head>
 <body>
@@ -1162,11 +1370,18 @@
       </div>
     </div>
     <div class="top-right">
+      <div id="linkStatusPill" class="link-pill checking" title="Controllo bilaterale browser-server"><span class="link-dot"></span><span id="linkStatusText">LINK...</span></div>
       <div class="info-chip">Auto-check: <strong>5m</strong> (<span id="nextRefreshCd">--</span>) &bull; Fetch: <span id="lastFetchTime">--</span><span id="sseStatusNote"></span></div>
       <button class="btn" id="updateNowBtn" onclick="fetchAssessment(true)">🔄 Update NOW</button>
       <button class="pin-status-btn" id="pinStatusBtn" onclick="handlePinBadgeClick()" title="Gestisci PIN operativo">🔒 PIN</button>
       <div id="bestAltBadge" class="best-badge">Caricamento...</div>
     </div>
+  </div>
+
+  <!-- SERVER REBOOT WARNING BANNER -->
+  <div class="reboot-banner" id="rebootBanner">
+    <span>⚠️ ATTENZIONE: Il server D.I.V.E.R.T. è stato riavviato. Eventuali impostazioni ALS OUT o procedure ATC disattivate in memoria sono state azzerate: verificare lo stato operativo.</span>
+    <button class="btn btn-secondary" onclick="dismissRebootBanner()">Ho verificato</button>
   </div>
 
   <!-- COCKPIT TABLE -->
@@ -1221,21 +1436,390 @@
     </div>
   </div>
 
+  <!-- FAIL-SAFE BLOCKING INTEGRITY OVERLAY (NON CHIUDIBILE FINO A RIPRISTINO) -->
+  <div id="integrityOverlay" role="alertdialog" aria-modal="true" aria-labelledby="integrityTitle">
+    <div class="integrity-card" id="integrityCard">
+      <div class="integrity-badge" id="integrityBadge">⛔ SISTEMA NON AFFIDABILE — DATI BLOCCATI</div>
+      <div class="integrity-title" id="integrityTitle">CONNESSIONE AL SERVER INTERROTTA</div>
+      <div class="integrity-desc" id="integrityDesc">
+        Impossibile verificare l'aggiornamento in tempo reale con il server D.I.V.E.R.T. La visualizzazione dei dati meteo è bloccata per prevenire decisioni su dati obsoleti.
+      </div>
+      <div class="integrity-meta">
+        <div class="im-k">Causa rilevata</div>
+        <div class="im-v" id="imCause">Verifica in corso...</div>
+        <div class="im-k">Ultimo dato valido</div>
+        <div class="im-v" id="imLastValid">N.D.</div>
+        <div class="im-k">Età dati meteo</div>
+        <div class="im-v" id="imDataAge">N.D.</div>
+        <div class="im-k">Ultimo contatto server</div>
+        <div class="im-v" id="imLastContact">Mai</div>
+        <div class="im-k">Link bilaterale</div>
+        <div class="im-v" id="imLinkState">OFFLINE</div>
+      </div>
+      <div class="integrity-footer">
+        <span id="imRetryCountdown">Nuovo tentativo automatico tra 5s...</span>
+        <button class="integrity-retry-btn" id="integrityRetryBtn" onclick="manualRetryConnection()">🔄 Riprova Connessione</button>
+      </div>
+    </div>
+  </div>
+
   <script>
     let latestData = null;
     let selectedIcao = null;
     let currentStateVersion = 0;
+    let knownServerBootId = null;
     let nextRefreshSec = 300;
     let updateCooldownSec = 0;
     let pendingProtectedAction = null;
     let isFetchingStatus = false;
+    let isHeartbeatRunning = false;
     let sseFallbackTimer = null;
     let sseErrorCount = 0;
+    let sseConnected = false;
+
+    // Bilateral integrity & staleness watchdog state
+    const HEARTBEAT_INTERVAL_SEC = 15;
+    const MAX_SERVER_SILENCE_SEC = 45;
+    const DEFAULT_MAX_DATA_AGE_SEC = 390; // 6m 30s (SLA 5m + 90s margine)
+
+    let maxDataAgeSec = DEFAULT_MAX_DATA_AGE_SEC;
+    let lastServerContactMono = null;
+    let lastServerContactWall = null;
+    let lastServerContactClockStr = "Mai";
+    let syncedCacheAgeSec = null;
+    let syncedAtMono = null;
+    let syncedAtWall = null;
+    let lastKnownValidFetchUtc = "N.D.";
+    let consecutiveHeartbeatFailures = 0;
+    let heartbeatTickSec = HEARTBEAT_INTERVAL_SEC;
+    let overlayRetrySec = 5;
+    let isIntegrityLocked = false;
+    let lockMode = "NONE"; // "NONE" | "ERROR" | "INIT"
+    let lockCauseDetail = "";
+    let lockTitleText = "";
+    let hiddenSinceWall = null;
 
     const CLIENT_TAB_ID = "tab_" + Math.random().toString(36).slice(2, 10) + "_" + Date.now().toString(36);
     const PIN_STORAGE_KEY = "divert_operational_pin";
     const PIN_EXPIRES_KEY = "divert_operational_pin_expires";
     const PIN_TTL_MS = 60 * 1000; // Auto-lock dopo 1 minuto
+
+    function dismissRebootBanner() {
+      const b = document.getElementById("rebootBanner");
+      if (b) b.classList.remove("open");
+    }
+
+    function formatAgeMMSS(totalSec) {
+      if (totalSec === null || totalSec === undefined || !isFinite(totalSec)) return "N.D.";
+      const s = Math.max(0, Math.floor(totalSec));
+      const m = Math.floor(s / 60);
+      const rem = s % 60;
+      return `${m}m ${String(rem).padStart(2, "0")}s`;
+    }
+
+    function getElapsedSince(monoRef, wallRef) {
+      if (monoRef === null || wallRef === null) return null;
+      const monoDelta = Math.max(0, (performance.now() - monoRef) / 1000);
+      const wallDelta = Math.max(0, (Date.now() - wallRef) / 1000);
+      // Prende il maggiore per rilevare correttamente anche lo stand-by/sospensione del PC o smartphone
+      return Math.max(monoDelta, wallDelta);
+    }
+
+    function getCurrentDataAgeSec() {
+      if (syncedCacheAgeSec === null || syncedAtMono === null) return null;
+      const delta = getElapsedSince(syncedAtMono, syncedAtWall) || 0;
+      return syncedCacheAgeSec + delta;
+    }
+
+    function getServerSilenceSec() {
+      return getElapsedSince(lastServerContactMono, lastServerContactWall);
+    }
+
+    function updateLinkPillUI(state, labelText, detailTitle) {
+      const pill = document.getElementById("linkStatusPill");
+      const txt = document.getElementById("linkStatusText");
+      if (!pill || !txt) return;
+      pill.className = "link-pill" + (state === "checking" ? " checking" : (state === "down" ? " down" : ""));
+      txt.textContent = labelText;
+      if (detailTitle) pill.title = detailTitle;
+    }
+
+    function refreshIntegrityModalMetrics() {
+      if (!isIntegrityLocked) return;
+      const elCause = document.getElementById("imCause");
+      const elLastValid = document.getElementById("imLastValid");
+      const elAge = document.getElementById("imDataAge");
+      const elContact = document.getElementById("imLastContact");
+      const elLink = document.getElementById("imLinkState");
+      const elRetry = document.getElementById("imRetryCountdown");
+
+      if (elCause) elCause.textContent = lockCauseDetail || "Connessione assente";
+      if (elLastValid) elLastValid.textContent = lastKnownValidFetchUtc || "N.D.";
+      const ageSec = getCurrentDataAgeSec();
+      if (elAge) elAge.textContent = ageSec !== null ? formatAgeMMSS(ageSec) : "N.D.";
+      const silSec = getServerSilenceSec();
+      if (elContact) {
+        elContact.textContent = silSec !== null
+          ? `${lastServerContactClockStr} (${Math.floor(silSec)}s fa)`
+          : "Nessun contatto";
+      }
+      if (elLink) {
+        elLink.textContent = lockMode === "INIT"
+          ? "INIZIALIZZAZIONE"
+          : (navigator.onLine === false ? "RETE DISPOSITIVO OFFLINE" : "INTERROTTO / NON AFFIDABILE");
+      }
+      if (elRetry) {
+        elRetry.textContent = overlayRetrySec > 0
+          ? `Nuovo tentativo automatico tra ${overlayRetrySec}s...`
+          : "Verifica connessione in corso...";
+      }
+    }
+
+    function lockUiForIntegrity(title, desc, causeDetail, mode = "ERROR") {
+      isIntegrityLocked = true;
+      lockMode = mode;
+      lockTitleText = title;
+      lockCauseDetail = causeDetail;
+      overlayRetrySec = mode === "INIT" ? 2 : 5;
+
+      // Chiudi eventuali tooltip o modal PIN per evitare sovrapposizioni
+      hideTip();
+      closePinModal();
+
+      document.body.classList.add("integrity-locked");
+      const overlay = document.getElementById("integrityOverlay");
+      const card = document.getElementById("integrityCard");
+      const badge = document.getElementById("integrityBadge");
+      const titleEl = document.getElementById("integrityTitle");
+      const descEl = document.getElementById("integrityDesc");
+
+      if (card) {
+        if (mode === "INIT") card.classList.add("init-mode");
+        else card.classList.remove("init-mode");
+      }
+      if (badge) {
+        badge.textContent = mode === "INIT"
+          ? "⏳ D.I.V.E.R.T. — AVVIO IN CORSO"
+          : "⛔ SISTEMA NON AFFIDABILE — DATI BLOCCATI";
+      }
+      if (titleEl) titleEl.textContent = title;
+      if (descEl) descEl.textContent = desc;
+      if (overlay) overlay.classList.add("open");
+
+      updateLinkPillUI(mode === "INIT" ? "checking" : "down", mode === "INIT" ? "AVVIO..." : "OFFLINE", causeDetail);
+      refreshIntegrityModalMetrics();
+    }
+
+    function unlockUiIntegrity(showRecoveredToast = false) {
+      const wasLocked = isIntegrityLocked && lockMode === "ERROR";
+      isIntegrityLocked = false;
+      lockMode = "NONE";
+      lockCauseDetail = "";
+      document.body.classList.remove("integrity-locked");
+      const overlay = document.getElementById("integrityOverlay");
+      if (overlay) overlay.classList.remove("open");
+
+      updateLinkPillUI(
+        "ok",
+        sseConnected ? "LINK OK" : "LINK OK (POLL)",
+        `Controllo bilaterale attivo • Ultimo contatto: ${lastServerContactClockStr}`
+      );
+      if (wasLocked && showRecoveredToast) {
+        showToast("✅ Connessione al server ripristinata — Dati meteo verificati.");
+      }
+    }
+
+    function recordServerContact(payload) {
+      lastServerContactMono = performance.now();
+      lastServerContactWall = Date.now();
+      const nowD = new Date();
+      lastServerContactClockStr = nowD.toTimeString().slice(0, 8);
+      consecutiveHeartbeatFailures = 0;
+
+      if (payload && typeof payload === "object") {
+        // Rilevamento riavvio server (stato RAM azzerato)
+        if (payload.server_boot_id) {
+          if (knownServerBootId && knownServerBootId !== payload.server_boot_id) {
+            const b = document.getElementById("rebootBanner");
+            if (b) b.classList.add("open");
+            showToast("⚠️ Server riavviato: verificare ALS OUT e procedure ATC!", "warn");
+            // Forza sincronizzazione immediata dello stato attuale del nuovo server
+            currentStateVersion = 0;
+            fetchAssessment(false);
+          }
+          knownServerBootId = payload.server_boot_id;
+        }
+
+        if (typeof payload.max_data_age_sec === "number" && payload.max_data_age_sec > 0) {
+          maxDataAgeSec = payload.max_data_age_sec;
+        }
+        const fetchUtc = payload.last_internet_fetch_utc || payload.last_fetch_utc;
+        if (fetchUtc && fetchUtc !== "Mai scaricato") {
+          lastKnownValidFetchUtc = fetchUtc;
+        }
+        if (typeof payload.cache_age_sec === "number") {
+          syncedCacheAgeSec = payload.cache_age_sec;
+          syncedAtMono = performance.now();
+          syncedAtWall = Date.now();
+        }
+
+        // Controllo integrità / freschezza lato server
+        if (payload.integrity_status === "INITIALIZING") {
+          lockUiForIntegrity(
+            "DOWNLOAD INIZIALE METEO IN CORSO",
+            "Il server D.I.V.E.R.T. si è appena avviato e sta scaricando METAR/TAF dai feed ufficiali. La dashboard apparirà automaticamente tra pochi secondi.",
+            payload.integrity_message || "Download iniziale in corso...",
+            "INIT"
+          );
+          return false;
+        }
+        if (payload.data_fresh === false) {
+          lockUiForIntegrity(
+            "DATI METEO SCADUTI O NON DISPONIBILI",
+            "Il server è raggiungibile, ma non riesce ad aggiornare i dati meteo dai feed ufficiali entro la soglia operativa di 5 minuti. La visualizzazione è bloccata per sicurezza.",
+            payload.integrity_message || "Dati meteo non aggiornati nei tempi previsti",
+            "ERROR"
+          );
+          return false;
+        }
+      }
+
+      if (isIntegrityLocked) {
+        unlockUiIntegrity(true);
+      } else {
+        updateLinkPillUI(
+          "ok",
+          sseConnected ? "LINK OK" : "LINK OK (POLL)",
+          `Controllo bilaterale attivo • Ultimo contatto: ${lastServerContactClockStr}`
+        );
+      }
+      return true;
+    }
+
+    async function fetchWithTimeout(url, options = {}, timeoutMs = 10000) {
+      const controller = new AbortController();
+      const timerId = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        return await fetch(url, Object.assign({}, options, { signal: controller.signal }));
+      } finally {
+        clearTimeout(timerId);
+      }
+    }
+
+    async function parseJsonResponseSafe(res) {
+      const ct = (res.headers.get("content-type") || "").toLowerCase();
+      const rawText = await res.text();
+      let parsed = null;
+      if (ct.includes("application/json") || (rawText && (rawText.trim().startsWith("{") || rawText.trim().startsWith("[")))) {
+        try {
+          parsed = JSON.parse(rawText);
+        } catch (e) {
+          parsed = null;
+        }
+      }
+      return {
+        ok: res.ok,
+        status: res.status,
+        statusText: res.statusText || "",
+        isJson: parsed !== null,
+        data: parsed,
+        rawText: rawText,
+      };
+    }
+
+    function describeHttpOrNetworkFailure(status, statusText, errObj) {
+      if (navigator.onLine === false) {
+        return "Dispositivo offline — nessuna connessione internet.";
+      }
+      if (errObj) {
+        if (errObj.name === "AbortError") {
+          return "Timeout connessione: il server non risponde entro il limite previsto.";
+        }
+        return "Impossibile contattare il server (rete assente o server spento).";
+      }
+      if (status === 503) {
+        return "HTTP 503 Service Unavailable — Il server è spento, sospeso o in riavvio.";
+      }
+      if (status === 502 || status === 504) {
+        return `HTTP ${status} — Gateway non raggiungibile (server offline o bloccato).`;
+      }
+      if (status >= 500) {
+        return `HTTP ${status} ${statusText} — Errore interno del server.`;
+      }
+      return `Risposta non valida dal server (HTTP ${status} — atteso JSON, ricevuto HTML/errore).`;
+    }
+
+    function triggerServerDownLock(causeText) {
+      lockUiForIntegrity(
+        "CONNESSIONE AL SERVER INTERROTTA",
+        "Il browser ha perso il controllo bilaterale con il server D.I.V.E.R.T. I dati a schermo non possono essere garantiti aggiornati ogni 5 minuti e sono stati nascosti per sicurezza.",
+        causeText,
+        "ERROR"
+      );
+    }
+
+    async function runHeartbeatCheck(immediateLockOnFail = false) {
+      if (isHeartbeatRunning) return false;
+      isHeartbeatRunning = true;
+      try {
+        const res = await fetchWithTimeout("/api/heartbeat", { method: "GET", cache: "no-store" }, 7000);
+        const parsed = await parseJsonResponseSafe(res);
+        if (!parsed.ok || !parsed.isJson || !parsed.data || parsed.data.ok !== true) {
+          consecutiveHeartbeatFailures += 1;
+          const cause = describeHttpOrNetworkFailure(parsed.status, parsed.statusText, null);
+          if (immediateLockOnFail || consecutiveHeartbeatFailures >= 2 || parsed.status === 502 || parsed.status === 503 || parsed.status === 504) {
+            triggerServerDownLock(cause);
+          } else {
+            updateLinkPillUI("checking", "VERIFICA...", cause);
+            setTimeout(() => runHeartbeatCheck(true), 2000);
+          }
+          return false;
+        }
+
+        const wasLockedBefore = isIntegrityLocked;
+        const freshOk = recordServerContact(parsed.data);
+        if (freshOk) {
+          // Se siamo appena tornati online o la versione sul server è cambiata, ricarica subito i dati completi
+          if (wasLockedBefore || !latestData || (typeof parsed.data.state_version === "number" && parsed.data.state_version !== currentStateVersion)) {
+            fetchAssessment(false);
+          }
+        }
+        return freshOk;
+      } catch (err) {
+        consecutiveHeartbeatFailures += 1;
+        const cause = describeHttpOrNetworkFailure(0, "", err);
+        if (immediateLockOnFail || consecutiveHeartbeatFailures >= 2 || navigator.onLine === false) {
+          triggerServerDownLock(cause);
+        } else {
+          updateLinkPillUI("checking", "VERIFICA...", cause);
+          setTimeout(() => runHeartbeatCheck(true), 2000);
+        }
+        return false;
+      } finally {
+        isHeartbeatRunning = false;
+      }
+    }
+
+    async function manualRetryConnection() {
+      const btn = document.getElementById("integrityRetryBtn");
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "⏳ Verifica in corso...";
+      }
+      overlayRetrySec = 0;
+      refreshIntegrityModalMetrics();
+      const ok = await runHeartbeatCheck(true);
+      if (ok) {
+        await fetchAssessment(false);
+      } else {
+        overlayRetrySec = lockMode === "INIT" ? 2 : 5;
+        refreshIntegrityModalMetrics();
+      }
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "🔄 Riprova Connessione";
+      }
+    }
 
     function getPinRemainingSec() {
       try {
@@ -1367,17 +1951,26 @@
         return;
       }
       try {
-        const res = await fetch(url, {
+        const res = await fetchWithTimeout(url, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
             "X-Operational-Pin": pin
           },
           body: JSON.stringify(Object.assign({}, bodyObj || {}, { pin: pin }))
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          if (res.status === 401 || res.status === 503) {
+        }, 10000);
+        const parsed = await parseJsonResponseSafe(res);
+
+        // Se il server è down (502/503/504 o risposta HTML non-JSON), blocca subito l'interfaccia!
+        if (!parsed.isJson || (parsed.status >= 500 && !(parsed.data && parsed.data.auth_required))) {
+          if (fromModal) closePinModal();
+          triggerServerDownLock(describeHttpOrNetworkFailure(parsed.status, parsed.statusText, null));
+          return;
+        }
+
+        const data = parsed.data;
+        if (!parsed.ok) {
+          if (parsed.status === 401 || parsed.status === 503) {
             setSavedPin("");
             openPinModal({ url, bodyObj }, data.error || "PIN non valido.");
           } else {
@@ -1388,14 +1981,12 @@
         }
         setSavedPin(pin, fromModal);
         if (fromModal) closePinModal();
+        recordServerContact(data);
         applyServerData(data);
         showToast("Stato operativo aggiornato.");
       } catch (err) {
-        if (fromModal) {
-          document.getElementById("pinErrorMsg").textContent = "Errore di rete: " + err;
-        } else {
-          showToast("Errore di rete: " + err, "err");
-        }
+        if (fromModal) closePinModal();
+        triggerServerDownLock(describeHttpOrNetworkFailure(0, "", err));
       }
     }
 
@@ -1413,11 +2004,12 @@
       postProtectedAction("/api/toggle_als", { icao: icao });
     }
 
-    // Real-time Server-Sent Events (SSE) listener con cid univoco per scheda (evita slot fantasma su Render)
+    // Real-time Server-Sent Events (SSE) listener con cid univoco + ping JSON bilaterale ogni 10s
     function initRealtimeSync() {
       if (!window.EventSource) return;
       const evtSource = new EventSource("/api/events?cid=" + encodeURIComponent(CLIENT_TAB_ID));
       evtSource.onopen = () => {
+        sseConnected = true;
         sseErrorCount = 0;
         const noteEl = document.getElementById("sseStatusNote");
         if (noteEl) noteEl.textContent = "";
@@ -1425,30 +2017,71 @@
           clearInterval(sseFallbackTimer);
           sseFallbackTimer = null;
         }
+        if (!isIntegrityLocked) {
+          updateLinkPillUI("ok", "LINK OK", `Controllo bilaterale attivo (SSE + Heartbeat)`);
+        }
       };
-      evtSource.onmessage = (event) => {
+
+      const handleSsePayload = (rawJson, isPingEvent) => {
         try {
-          const msg = JSON.parse(event.data);
-          // Ignora il primo messaggio finché il caricamento iniziale non ha impostato currentStateVersion
+          const msg = JSON.parse(rawJson);
+          recordServerContact(msg);
           if (currentStateVersion > 0 && typeof msg.version === "number" && msg.version !== currentStateVersion) {
             fetchAssessment(false);
           }
         } catch (e) {}
       };
+
+      evtSource.onmessage = (event) => handleSsePayload(event.data, false);
+      evtSource.addEventListener("ping", (event) => handleSsePayload(event.data, true));
+
       evtSource.onerror = () => {
+        sseConnected = false;
         evtSource.close();
         sseErrorCount += 1;
-        const retryDelayMs = sseErrorCount <= 2 ? 3000 : 15000;
+
+        // Controllo bilaterale IMMEDIATO per distinguere un reset SSE di Render da un vero server down!
+        runHeartbeatCheck(true);
+
+        const retryDelayMs = sseErrorCount <= 2 ? 3000 : 12000;
         if (sseErrorCount >= 3) {
           const noteEl = document.getElementById("sseStatusNote");
-          if (noteEl) noteEl.textContent = " • Sync: 30s";
+          if (noteEl) noteEl.textContent = " • Poll 15s";
           if (!sseFallbackTimer) {
-            sseFallbackTimer = setInterval(() => fetchAssessment(false), 30000);
+            sseFallbackTimer = setInterval(() => fetchAssessment(false), 15000);
           }
         }
         setTimeout(initRealtimeSync, retryDelayMs);
       };
     }
+
+    // Reazione immediata a perdita rete dispositivo o risveglio da stand-by
+    window.addEventListener("offline", () => {
+      triggerServerDownLock("Dispositivo offline — connessione di rete persa.");
+    });
+    window.addEventListener("online", () => {
+      runHeartbeatCheck(true);
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        hiddenSinceWall = Date.now();
+      } else {
+        const awaySec = hiddenSinceWall ? (Date.now() - hiddenSinceWall) / 1000 : 0;
+        hiddenSinceWall = null;
+        if (awaySec > 20 || isIntegrityLocked) {
+          const ageSec = getCurrentDataAgeSec();
+          if (ageSec !== null && ageSec > maxDataAgeSec) {
+            lockUiForIntegrity(
+              "VERIFICA FRESCHEZZA DATI IN CORSO",
+              "Il dispositivo è rimasto inattivo/stand-by. Verifica immediata con il server prima di mostrare i dati operativi.",
+              `Dispositivo inattivo per ${Math.floor(awaySec)}s — controllo aggiornamento...`,
+              "INIT"
+            );
+          }
+          runHeartbeatCheck(true);
+        }
+      }
+    });
 
     function escapeHtmlAttr(str) {
       return String(str)
@@ -1591,14 +2224,22 @@
       }
       isFetchingStatus = true;
       try {
-        const res = await fetch("/api/status", {
+        const res = await fetchWithTimeout("/api/status", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ force_download: forceDownload })
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          if (res.status === 429 && data.retry_after_sec) {
+        }, 15000);
+        const parsed = await parseJsonResponseSafe(res);
+
+        // Qualsiasi 5xx (502/503/504/500) o risposta HTML non-JSON blocca IMMEDIATAMENTE l'interfaccia!
+        if (!parsed.isJson || parsed.status >= 500) {
+          triggerServerDownLock(describeHttpOrNetworkFailure(parsed.status, parsed.statusText, null));
+          return;
+        }
+
+        const data = parsed.data;
+        if (!parsed.ok) {
+          if (parsed.status === 429 && data.retry_after_sec) {
             updateCooldownSec = Math.max(updateCooldownSec, Number(data.retry_after_sec));
             updateNowButtonUI();
           }
@@ -1608,15 +2249,16 @@
           showToast(data.error || "Richiesta non disponibile.", "warn");
           return;
         }
-        if (forceDownload) {
+
+        const freshOk = recordServerContact(data);
+        if (forceDownload && freshOk) {
           updateCooldownSec = 30;
           updateNowButtonUI();
           showToast("Dati meteo aggiornati.");
         }
         applyServerData(data);
       } catch (err) {
-        document.getElementById("lastFetchTime").textContent = "Errore: " + err;
-        nextRefreshSec = Math.max(nextRefreshSec, 15);
+        triggerServerDownLock(describeHttpOrNetworkFailure(0, "", err));
       } finally {
         isFetchingStatus = false;
       }
@@ -1631,7 +2273,7 @@
 
     let wasPinUnlocked = false;
     setInterval(() => {
-      // Gestione auto-lock PIN dopo 1 minuto
+      // 1) Gestione auto-lock PIN dopo 1 minuto
       const pinRem = getPinRemainingSec();
       if (pinRem > 0) {
         wasPinUnlocked = true;
@@ -1642,15 +2284,58 @@
         showToast("🔒 PIN bloccato automaticamente (timeout 1 min).", "warn");
       }
 
+      // 2) Cooldown pulsante Update NOW
       if (updateCooldownSec > 0) {
         updateCooldownSec -= 1;
         updateNowButtonUI();
       }
+
+      // 3) Se l'interfaccia è bloccata, gestisci auto-retry ogni 5s (o 2s in avvio)
+      if (isIntegrityLocked) {
+        if (overlayRetrySec > 0) {
+          overlayRetrySec -= 1;
+          refreshIntegrityModalMetrics();
+        } else if (!isHeartbeatRunning) {
+          overlayRetrySec = lockMode === "INIT" ? 2 : 5;
+          refreshIntegrityModalMetrics();
+          runHeartbeatCheck(true);
+        }
+        return;
+      }
+
+      // 4) Watchdog controllo bilaterale continuo (Heartbeat ogni 15s)
+      if (heartbeatTickSec > 0) {
+        heartbeatTickSec -= 1;
+      } else {
+        heartbeatTickSec = HEARTBEAT_INTERVAL_SEC;
+        runHeartbeatCheck(false);
+      }
+
+      // 5) Watchdog silenzio server (> 45s senza risposta verificata -> BLOCCO)
+      const silenceSec = getServerSilenceSec();
+      if (silenceSec !== null && silenceSec > MAX_SERVER_SILENCE_SEC) {
+        triggerServerDownLock(`Nessuna risposta dal server da ${Math.floor(silenceSec)}s (controllo bilaterale interrotto).`);
+        return;
+      }
+
+      // 6) Watchdog freschezza dati meteo (> 6m 30s senza aggiornamento NOAA -> BLOCCO)
+      const dataAgeSec = getCurrentDataAgeSec();
+      if (dataAgeSec !== null && dataAgeSec > maxDataAgeSec) {
+        lockUiForIntegrity(
+          "DATI METEO SCADUTI (> 5 MIN)",
+          "I dati visualizzati superano la soglia massima di freschezza operativa (5 minuti). Visualizzazione bloccata fino a nuovo aggiornamento valido.",
+          `Ultimo aggiornamento riuscito ${formatAgeMMSS(dataAgeSec)} fa (limite massimo ${formatAgeMMSS(maxDataAgeSec)}).`,
+          "ERROR"
+        );
+        runHeartbeatCheck(true);
+        return;
+      }
+
+      // 7) Countdown refresh periodico 5 minuti
       if (nextRefreshSec > 0) {
         nextRefreshSec -= 1;
         document.getElementById("nextRefreshCd").textContent = formatCountdown(nextRefreshSec);
       } else if (!isFetchingStatus) {
-        // Evita tempeste di richieste ogni secondo mentre il server sta scaricando
         nextRefreshSec = 10;
         document.getElementById("nextRefreshCd").textContent = "...";
         fetchAssessment(false);
