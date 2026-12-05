@@ -817,13 +817,10 @@ def _check_vis_ceil_threshold(
         metric_kind = "VIS"
         effective_req = req_vis
     else:
-        rwy_clean = rwy_str if (rwy_str and rwy_str != "CIRCLING") else None
+        rwy_clean = rwy_str.strip().upper() if (rwy_str and rwy_str.strip().upper() != "CIRCLING") else None
         reported_rvr = None
-        if rvr_by_rwy:
-            if rwy_clean and rwy_clean in rvr_by_rwy:
-                reported_rvr = rvr_by_rwy[rwy_clean]
-            elif min_rvr_m is not None:
-                reported_rvr = min_rvr_m
+        if rwy_clean and rvr_by_rwy and rwy_clean in rvr_by_rwy:
+            reported_rvr = rvr_by_rwy[rwy_clean]
 
         if reported_rvr is not None:
             avail_val = reported_rvr
@@ -1217,10 +1214,10 @@ def _get_slot_wx_summary_str(
         m_ceil, m_vis, _, m_min_rvr, _ = _extract_metar_worst(metar_data)
         if m_ceil is not None:
             ceils.append(m_ceil)
-        if m_min_rvr is not None:
-            vis_cands.append((m_min_rvr, f"RVR {m_min_rvr}m"))
-        elif m_vis is not None:
+        if m_vis is not None:
             vis_cands.append((m_vis, f"VIS {m_vis}m"))
+        elif m_min_rvr is not None:
+            vis_cands.append((m_min_rvr, f"RVR {m_min_rvr}m"))
         for w in (metar_data.get("sig_wx") or []) + (metar_data.get("trend_sig_wx") or []):
             if w not in sig_wx_list:
                 sig_wx_list.append(w)
@@ -1427,10 +1424,10 @@ def build_full_assessment(force_download: bool = False) -> Dict[str, Any]:
                 mc_h, mv_h, _, mrvr_h, _ = _extract_metar_worst(metar_data)
                 if mc_h is not None:
                     ceils_h.append(mc_h)
-                if mrvr_h is not None:
-                    vis_h.append((mrvr_h, f"RVR {mrvr_h} m"))
-                elif mv_h is not None:
+                if mv_h is not None:
                     vis_h.append((mv_h, f"VIS {mv_h} m"))
+                elif mrvr_h is not None:
+                    vis_h.append((mrvr_h, f"RVR {mrvr_h} m"))
             if taf_cond_h:
                 if taf_cond_h.get("ceil_ft") is not None:
                     ceils_h.append(taf_cond_h["ceil_ft"])
@@ -1551,10 +1548,10 @@ def build_full_assessment(force_download: bool = False) -> Dict[str, Any]:
                 ceil_candidates.append(m_ceil_w)
             else:
                 ceil_sensor_nd = True
-            if m_rvr_w is not None:
-                vis_candidates.append((m_rvr_w, f"RVR {m_rvr_w} m"))
-            elif m_vis_w is not None:
+            if m_vis_w is not None:
                 vis_candidates.append((m_vis_w, f"VIS {m_vis_w} m"))
+            elif m_rvr_w is not None:
+                vis_candidates.append((m_rvr_w, f"RVR {m_rvr_w} m"))
 
 
         if ceil_candidates:
