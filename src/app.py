@@ -12,6 +12,7 @@ import logging
 from logging.handlers import RotatingFileHandler
 import threading
 import datetime
+from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List, Any, Optional, Tuple
 import openpyxl
 from flask import Flask, render_template, request, jsonify, Response, stream_with_context
@@ -28,11 +29,19 @@ from weather_engine import (
     parse_metar_raw,
     parse_taf_raw,
     get_taf_conditions_at_hour,
-    parse_snowtam_text,
     fetch_live_metar_taf,
-    fetch_live_snowtams,
+    fetch_station_metadata,
     pick_newer_metar,
     pick_newer_taf,
+)
+
+from notam_engine import (
+    fetch_live_notams_and_snowtams,
+    merge_notam_cache_entry,
+    evaluate_airport_notams,
+    get_slot_blocking_reasons,
+    serialize_notam_eval_for_ui,
+    make_empty_notam_entry,
 )
 
 app = Flask(
@@ -209,7 +218,7 @@ SERVER_BOOT_ID = uuid.uuid4().hex[:10]
 
 
 class LiveDataCache:
-    """Thread-safe in-memory cache for METAR, TAF, and SNOWTAM with strict freshness & integrity tracking."""
+    """Thread-safe in-memory cache for METAR/TAF (weather_engine) and NOTAM/SNOWTAM (notam_engine)."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -220,7 +229,7 @@ class LiveDataCache:
         self.consecutive_fetch_failures: int = 0
         self.airports_with_wx: int = 0
         self.live_wx: Dict[str, Dict[str, Optional[str]]] = {}
-        self.live_snowtams: Dict[str, Dict[str, Any]] = {}
+        self.live_notams: Dict[str, Dict[str, Any]] = {}
         self.fetch_in_progress: bool = False
         self.fetch_started_mono: float = 0.0
         self._fetch_done_event = threading.Event()
@@ -266,15 +275,23 @@ class LiveDataCache:
             wait_event.wait(timeout=20.0)
             return False
 
-        log_verbose("FETCH", f"Avvio download METAR/TAF/SNOWTAM per {len(icaos)} aeroporti: {icaos}")
+        log_verbose("FETCH", f"Avvio download METAR/TAF + NOTAM/SNOWTAM per {len(icaos)} aeroporti: {icaos}")
         try:
-            wx = fetch_live_metar_taf(icaos)
-            snow = fetch_live_snowtams(icaos)
+            with ThreadPoolExecutor(max_workers=2) as fetch_pool:
+                fut_wx = fetch_pool.submit(fetch_live_metar_taf, icaos)
+                fut_notam = fetch_pool.submit(fetch_live_notams_and_snowtams, icaos)
+                wx = fut_wx.result()
+                try:
+                    notam_data = fut_notam.result()
+                except Exception as ne:
+                    log_verbose("NOTAM_WARN", f"Errore notam_engine: {type(ne).__name__}: {ne}")
+                    notam_data = {ic: make_empty_notam_entry(status="OFFLINE", source="Error", note="Feed NOTAM non disp.", error=str(ne)) for ic in icaos}
+
             m_ok = sum(1 for v in wx.values() if v.get("metar"))
             t_ok = sum(1 for v in wx.values() if v.get("taf"))
             wx_any = sum(1 for v in wx.values() if v.get("metar") or v.get("taf"))
-            s_ok = sum(1 for v in snow.values() if v.get("status") == "OK")
-            log_verbose("FETCH", f"Download completato: METAR={m_ok}/{len(icaos)}, TAF={t_ok}/{len(icaos)}, SNOWTAM_FEED_OK={s_ok}/{len(icaos)}")
+            n_ok = sum(1 for v in notam_data.values() if v.get("status") == "OK")
+            log_verbose("FETCH", f"Download completato: METAR={m_ok}/{len(icaos)}, TAF={t_ok}/{len(icaos)}, NOTAM_FEED_OK={n_ok}/{len(icaos)}")
             for ic in icaos:
                 if wx[ic].get("error"):
                     log_verbose("FETCH_WARN", f"{ic}: {wx[ic]['error']}")
@@ -283,6 +300,7 @@ class LiveDataCache:
             if wx_any > 0:
                 with self._lock:
                     merged_wx: Dict[str, Dict[str, Optional[str]]] = {}
+                    merged_notams: Dict[str, Dict[str, Any]] = {}
                     for ic in icaos:
                         prev_entry = self.live_wx.get(ic, {"metar": None, "taf": None, "source": "None", "error": None})
                         new_entry = wx.get(ic, {"metar": None, "taf": None, "source": "None", "error": None})
@@ -309,9 +327,10 @@ class LiveDataCache:
                             "source": new_entry.get("source") if (m_changed or t_changed) else prev_entry.get("source", new_entry.get("source")),
                             "error": None if (best_m or best_t) else new_entry.get("error"),
                         }
+                        merged_notams[ic] = merge_notam_cache_entry(self.live_notams.get(ic), notam_data.get(ic))
 
                     self.live_wx = merged_wx
-                    self.live_snowtams = snow
+                    self.live_notams = merged_notams
                     self.last_fetch_utc = now_utc
                     self.last_fetch_mono = time.monotonic()
                     self.last_fetch_error = None
@@ -325,8 +344,8 @@ class LiveDataCache:
                 with self._lock:
                     if not self.live_wx:
                         self.live_wx = wx
-                    if not self.live_snowtams:
-                        self.live_snowtams = snow
+                    if not self.live_notams:
+                        self.live_notams = notam_data
                     self.last_fetch_error = err_msg
                     self.consecutive_fetch_failures += 1
                     self.airports_with_wx = 0
@@ -337,8 +356,8 @@ class LiveDataCache:
             with self._lock:
                 if not self.live_wx:
                     self.live_wx = {i: {"metar": None, "taf": None, "source": "Offline", "error": "Download fallito"} for i in icaos}
-                if not self.live_snowtams:
-                    self.live_snowtams = {i: {"raw_snowtams": [], "status": "OFFLINE", "note": "Feed non disp."} for i in icaos}
+                if not self.live_notams:
+                    self.live_notams = {i: make_empty_notam_entry(status="OFFLINE", source="Offline", note="Feed non disp.") for i in icaos}
                 self.last_fetch_error = err_msg
                 self.consecutive_fetch_failures += 1
             return False
@@ -416,18 +435,21 @@ class LiveDataCache:
                 k: dict(self.live_wx.get(k, {"metar": None, "taf": None, "source": "None", "error": None}))
                 for k in icaos
             }
-            snow_copy = {
+            notam_copy = {
                 k: {
-                    "raw_snowtams": list(self.live_snowtams.get(k, {}).get("raw_snowtams", [])),
-                    "status": self.live_snowtams.get(k, {}).get("status", "UNAVAILABLE"),
-                    "note": self.live_snowtams.get(k, {}).get("note", "N.D."),
+                    "raw_notams": list(self.live_notams.get(k, {}).get("raw_notams", [])),
+                    "raw_snowtams": list(self.live_notams.get(k, {}).get("raw_snowtams", [])),
+                    "status": self.live_notams.get(k, {}).get("status", "UNAVAILABLE"),
+                    "source": self.live_notams.get(k, {}).get("source", "None"),
+                    "note": self.live_notams.get(k, {}).get("note", "Verifica manuale / EAD"),
+                    "error": self.live_notams.get(k, {}).get("error"),
                 }
                 for k in icaos
             }
         summary = self.get_integrity_summary()
         return {
             "live_wx": wx_copy,
-            "live_snowtams": snow_copy,
+            "live_notams": notam_copy,
             **summary,
         }
 CACHE = LiveDataCache()
@@ -706,13 +728,44 @@ def _read_airports_from_excel_disk(filepath: str = EXCEL_PATH) -> Tuple[List[Dic
 
 
 def load_airports_from_excel(filepath: str = EXCEL_PATH) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
-    """Carica il file Excel una sola volta in RAM all'avvio (nessuna rilettura a runtime)."""
+    """
+    Carica il file Excel una sola volta in RAM all'avvio e scarica una tantum
+    nome aeroporto e coordinate (lat/lon) da aviationweather.gov per tutti gli ICAO presenti.
+    """
     global _EXCEL_CACHE
     if _EXCEL_CACHE is not None:
         return _EXCEL_CACHE
     with EXCEL_CACHE_LOCK:
         if _EXCEL_CACHE is None:
-            _EXCEL_CACHE = _read_airports_from_excel_disk(filepath)
+            airports_list, pri0_req = _read_airports_from_excel_disk(filepath)
+            icaos = [a["icao"] for a in airports_list]
+            if icaos:
+                try:
+                    meta_map = fetch_station_metadata(icaos)
+                    n_names = 0
+                    n_exact = 0
+                    for apt in airports_list:
+                        m = meta_map.get(apt["icao"], {})
+                        apt["name"] = m.get("name") or ""
+                        apt["lat"] = m.get("lat")
+                        apt["lon"] = m.get("lon")
+                        apt["coords_source"] = m.get("source") or "None"
+                        if apt["name"]:
+                            n_names += 1
+                        if apt["coords_source"] in ("stationinfo", "airport"):
+                            n_exact += 1
+                    log_verbose(
+                        "STATION_INFO",
+                        f"Metadati scaricati all'avvio: nomi={n_names}/{len(icaos)}, coordinate_esatte={n_exact}/{len(icaos)}",
+                    )
+                except Exception as e:
+                    log_verbose("STATION_INFO_WARN", f"Impossibile scaricare metadati stazioni all'avvio: {e}")
+                    for apt in airports_list:
+                        apt.setdefault("name", "")
+                        apt.setdefault("lat", None)
+                        apt.setdefault("lon", None)
+                        apt.setdefault("coords_source", "None")
+            _EXCEL_CACHE = (airports_list, pri0_req)
         return _EXCEL_CACHE
 def compute_until_badge(slots_list: List[Dict[str, Any]], slot_bounds: List[tuple]) -> str:
     if not slots_list:
@@ -999,27 +1052,25 @@ def evaluate_procedure_at_slot(
     slot_end: datetime.datetime,
     metar_data: Optional[Dict[str, Any]],
     taf_data: Optional[Dict[str, Any]],
-    snowtam_alerts: List[Dict[str, Any]],
+    notam_eval: Optional[Dict[str, Any]],
     als_out: bool = False,
     max_xwind_kt: float = DEFAULT_MAX_XWIND_KT,
     metar_covers_slot: bool = False,
+    lat: Optional[float] = None,
+    lon: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
     Returns slot status:
-      - For PRI 0: 'OK' (GREEN, meets landing minima G/H/I/J + wind + SNOWTAM) or 'NOT_OK' (RED) or 'NO_DATA'.
+      - For PRI 0: 'OK' (GREEN, meets landing minima G/H/I/J + wind + NOTAM/SNOWTAM) or 'NOT_OK' (RED) or 'NO_DATA'.
       - For PRI > 0:
-          * 'OK' (GREEN): meets SMA 30 (I/O/P/Q) + wind + SNOWTAM
-          * 'YELLOW' (GIALLO): fails SMA 30, but meets SMA 15 (I/R/S/T) + wind + SNOWTAM
-          * 'NOT_OK' (RED): fails SMA 15 (or blocked by wind/SNOWTAM)
+          * 'OK' (GREEN): meets SMA 30 (I/O/P/Q) + wind + NOTAM/SNOWTAM
+          * 'YELLOW' (GIALLO): fails SMA 30, but meets SMA 15 (I/R/S/T) + wind + NOTAM/SNOWTAM
+          * 'NOT_OK' (RED): fails SMA 15 (or blocked by wind/NOTAM/SNOWTAM)
           * 'NO_DATA' (GREY): no METAR/TAF data
     """
     req_type = proc["req_type"]
-    is_night = is_night_utc(icao, slot_start + datetime.timedelta(minutes=30))
-
-    active_snowtams = []
-    for s in snowtam_alerts:
-        if s["valid_from"] < slot_end and s["valid_to"] > slot_start:
-            active_snowtams.extend(s["reasons"])
+    is_night = is_night_utc(icao, slot_start + datetime.timedelta(minutes=30), lat=lat, lon=lon)
+    notam_blk = get_slot_blocking_reasons(notam_eval, slot_start, slot_end)
 
     taf_cond = get_taf_conditions_at_hour(taf_data, slot_start, slot_end)
     has_metar = metar_covers_slot and (metar_data is not None)
@@ -1048,7 +1099,8 @@ def evaluate_procedure_at_slot(
             "is_green": False,
             "is_yellow": False,
             "reasons": ["Nessun dato METAR/TAF per questa fascia oraria"],
-            "snowtam_blocked": bool(active_snowtams),
+            "snowtam_blocked": bool(notam_blk["snowtam_blocked"]),
+            "notam_blocked": bool(notam_blk["notam_blocked"]),
             "is_night": is_night,
             "req_ceil_green": req_ceil_g,
             "req_vis_green": req_vis_g,
@@ -1092,13 +1144,13 @@ def evaluate_procedure_at_slot(
         t_winds = taf_cond.get("winds") or ([taf_cond["wind"]] if taf_cond.get("wind") else [])
         taf_eval = eval_source("TAF", taf_cond["ceil_ft"], taf_cond["effective_vis_m"], taf_cond["rvr_by_rwy"], taf_cond["min_rvr_m"], t_winds)
 
-    no_snow = len(active_snowtams) == 0
-    all_green = no_snow and (metar_eval["green_ok"] if has_metar else True) and (taf_eval["green_ok"] if has_taf else True)
-    all_yellow = (not is_pri_zero) and no_snow and (metar_eval["yellow_ok"] if has_metar else True) and (taf_eval["yellow_ok"] if has_taf else True)
+    not_blocked_by_notam = not notam_blk["blocked"]
+    all_green = not_blocked_by_notam and (metar_eval["green_ok"] if has_metar else True) and (taf_eval["green_ok"] if has_taf else True)
+    all_yellow = (not is_pri_zero) and not_blocked_by_notam and (metar_eval["yellow_ok"] if has_metar else True) and (taf_eval["yellow_ok"] if has_taf else True)
 
     reasons = []
-    if not no_snow:
-        reasons.append("SNOWTAM INAGIBILE: " + ", ".join(dict.fromkeys(active_snowtams)))
+    if notam_blk["reasons"]:
+        reasons.extend(notam_blk["reasons"])
 
     if all_green:
         status = "OK"
@@ -1127,7 +1179,8 @@ def evaluate_procedure_at_slot(
         "is_green": status == "OK",
         "is_yellow": status == "YELLOW",
         "reasons": reasons,
-        "snowtam_blocked": bool(active_snowtams),
+        "snowtam_blocked": bool(notam_blk["snowtam_blocked"]),
+        "notam_blocked": bool(notam_blk["notam_blocked"]),
         "metar_eval": metar_eval,
         "taf_eval": taf_eval,
         "coverage": "METAR + TAF" if (has_metar and has_taf) else ("TAF" if has_taf else "METAR"),
@@ -1259,6 +1312,7 @@ def build_full_assessment(force_download: bool = False) -> Dict[str, Any]:
         if _ASSESSMENT_CACHE_KEY == cache_key and _ASSESSMENT_CACHE_DATA is not None:
             cached = dict(_ASSESSMENT_CACHE_DATA)
             cached["generated_at_utc"] = now_utc.strftime("%d/%m/%Y %H:%M:%SZ")
+            cached["server_utc_epoch_ms"] = int(now_utc.timestamp() * 1000)
             cached["server_boot_id"] = SERVER_BOOT_ID
             cached["last_internet_fetch_utc"] = snap["last_fetch_utc"]
             cached["cache_age_sec"] = snap["cache_age_sec"]
@@ -1278,7 +1332,7 @@ def build_full_assessment(force_download: bool = False) -> Dict[str, Any]:
         for h in range(HORIZON_HOURS)
     ]
     live_wx = snap["live_wx"]
-    live_snowtams = snap["live_snowtams"]
+    live_notams = snap["live_notams"]
 
     evaluated_airports = []
 
@@ -1300,28 +1354,17 @@ def build_full_assessment(force_download: bool = False) -> Dict[str, Any]:
             if taf_expired:
                 taf_data = None
 
-        snowtam_raw_list = list(live_snowtams[icao]["raw_snowtams"])
+        notam_eval = evaluate_airport_notams(icao, live_notams.get(icao), now_utc)
+        notam_ui = serialize_notam_eval_for_ui(notam_eval)
 
-        snowtam_alerts = []
-        for s_txt in snowtam_raw_list:
-            snowtam_alerts.extend(parse_snowtam_text(s_txt, now_utc))
-
-        snow_feed_status = live_snowtams[icao]["status"]
-        if snowtam_alerts:
-            snowtam_ui_state = "CRITICO"
-        elif snow_feed_status == "OK":
-            snowtam_ui_state = "OK"
-        else:
-            snowtam_ui_state = "N.D."
-
-        is_night_now = is_night_utc(icao, now_utc)
+        is_night_now = is_night_utc(icao, now_utc, lat=apt.get("lat"), lon=apt.get("lon"))
         day_night_label = "NIGHT" if is_night_now else "DAY"
 
         metar_valid_until = None
         if metar_data and not metar_data.get("is_stale"):
             metar_valid_until = max(
                 timeline_start + datetime.timedelta(hours=1),
-                metar_data["obs_time_utc"] + datetime.timedelta(hours=2),
+                metar_data["obs_time_utc"] + datetime.timedelta(hours=1),
             )
 
         disabled_set = disabled_procs_map.get(icao, set())
@@ -1341,10 +1384,12 @@ def build_full_assessment(force_download: bool = False) -> Dict[str, Any]:
                     slot_end=s_end,
                     metar_data=metar_data,
                     taf_data=taf_data,
-                    snowtam_alerts=snowtam_alerts,
+                    notam_eval=notam_eval,
                     als_out=als_out,
                     max_xwind_kt=DEFAULT_MAX_XWIND_KT,
                     metar_covers_slot=metar_covers,
+                    lat=apt.get("lat"),
+                    lon=apt.get("lon"),
                 )
                 ev["hour_label"] = s_start.strftime("%H:%M")
                 ev["day_label"] = s_start.strftime("%d/%m")
@@ -1511,15 +1556,6 @@ def build_full_assessment(force_download: bool = False) -> Dict[str, Any]:
             elif m_vis_w is not None:
                 vis_candidates.append((m_vis_w, f"VIS {m_vis_w} m"))
 
-        if taf0:
-            if taf0.get("ceil_ft") is not None:
-                ceil_candidates.append(taf0["ceil_ft"])
-            t_rvr = taf0.get("min_rvr_m")
-            t_vis = taf0.get("effective_vis_m")
-            if t_rvr is not None:
-                vis_candidates.append((t_rvr, f"RVR {t_rvr} m"))
-            elif t_vis is not None:
-                vis_candidates.append((t_vis, f"VIS {t_vis} m"))
 
         if ceil_candidates:
             worst_ceil = min(ceil_candidates)
@@ -1549,6 +1585,7 @@ def build_full_assessment(force_download: bool = False) -> Dict[str, Any]:
 
         evaluated_airports.append({
             "icao": icao,
+            "name": apt.get("name", ""),
             "priority": apt["priority"],
             "priority_label": apt["priority_label"],
             "tdf": apt["tdf"],
@@ -1563,9 +1600,7 @@ def build_full_assessment(force_download: bool = False) -> Dict[str, Any]:
             "taf": parsed_taf_full,
             "fetch_source": live_wx[icao]["source"],
             "fetch_error": live_wx[icao]["error"],
-            "snowtam_ui_state": snowtam_ui_state,
-            "snowtam_note": live_snowtams[icao]["note"],
-            "snowtam_alerts": snowtam_alerts,
+            **notam_ui,
             "sig_wx_events": sig_wx_events,
             "current_status": apt_current_status,
             "currently_ok": apt_current_status == "OK",
@@ -1608,6 +1643,7 @@ def build_full_assessment(force_download: bool = False) -> Dict[str, Any]:
 
     result_obj = {
         "generated_at_utc": now_utc.strftime("%d/%m/%Y %H:%M:%SZ"),
+        "server_utc_epoch_ms": int(now_utc.timestamp() * 1000),
         "server_boot_id": SERVER_BOOT_ID,
         "last_internet_fetch_utc": snap["last_fetch_utc"],
         "cache_age_sec": snap["cache_age_sec"],
@@ -1696,6 +1732,7 @@ def api_heartbeat():
         "ok": True,
         "server_boot_id": SERVER_BOOT_ID,
         "server_utc": now_utc.strftime("%d/%m/%Y %H:%M:%SZ"),
+        "server_utc_epoch_ms": int(now_utc.timestamp() * 1000),
         "state_version": ver,
         "airports_loaded": len(airports),
         "data_fresh": summary["data_fresh"] if has_apts else False,

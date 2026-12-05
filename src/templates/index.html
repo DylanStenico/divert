@@ -131,6 +131,86 @@
       color: #38bdf8;
       font-weight: 800;
     }
+
+    /* SNOWTAM collapsible block (critical & non-critical) */
+    .snowtam-details {
+      margin-top: 2px;
+    }
+    .snowtam-details summary {
+      cursor: pointer;
+      list-style: none;
+    }
+    .snowtam-details summary::-webkit-details-marker {
+      display: none;
+    }
+    .snowtam-list {
+      margin-top: 6px;
+      display: grid;
+      gap: 5px;
+      max-height: 220px;
+      overflow-y: auto;
+      padding-right: 4px;
+    }
+    .snowtam-raw-item {
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      border-radius: 5px;
+      padding: 4px 8px;
+      font-size: 0.73rem;
+      color: #e2e8f0;
+      line-height: 1.35;
+      word-break: break-word;
+    }
+    .snowtam-raw-item.critical {
+      background: rgba(127, 29, 29, 0.38);
+      border-color: #ef4444;
+      color: #fecaca;
+    }
+    .snowtam-raw-meta {
+      color: #94a3b8;
+      font-size: 0.69rem;
+      font-weight: 700;
+      margin-bottom: 2px;
+    }
+    .snowtam-raw-item.critical .snowtam-raw-meta {
+      color: #fca5a5;
+    }
+
+    /* NOTAM collapsible block inside detail raw-box */
+    .notam-details {
+      margin-top: 2px;
+    }
+    .notam-details summary {
+      cursor: pointer;
+      color: #93c5fd;
+      font-weight: 700;
+      list-style: none;
+    }
+    .notam-details summary::-webkit-details-marker {
+      display: none;
+    }
+    .notam-list {
+      margin-top: 6px;
+      display: grid;
+      gap: 5px;
+      max-height: 220px;
+      overflow-y: auto;
+      padding-right: 4px;
+    }
+    .notam-item {
+      background: rgba(15, 23, 42, 0.75);
+      border: 1px solid rgba(56, 189, 248, 0.25);
+      border-radius: 5px;
+      padding: 5px 8px;
+      font-size: 0.72rem;
+      color: #e2e8f0;
+      line-height: 1.35;
+    }
+    .notam-item-hdr {
+      color: #7dd3fc;
+      font-weight: 800;
+      margin-bottom: 2px;
+    }
     .top-right {
       display: flex;
       align-items: center;
@@ -443,6 +523,17 @@
       align-items: center;
       gap: 7px;
       flex-wrap: wrap;
+    }
+    .apt-name-lbl {
+      font-size: 0.9rem;
+      font-weight: 700;
+      color: #e2e8f0;
+      letter-spacing: 0.2px;
+      padding: 0 3px;
+      max-width: 300px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     .until-chip {
       padding: 2px 8px;
@@ -991,6 +1082,11 @@
         font-size: 0.92rem;
         gap: 5px;
       }
+      .apt-name-lbl {
+        font-size: 0.82rem;
+        max-width: 100%;
+        white-space: normal;
+      }
       .detail-top > div:last-child {
         display: grid;
         grid-template-columns: 1fr;
@@ -1389,12 +1485,12 @@
     <div class="resume-header">
       <span><strong>COCKPIT</strong></span>
       <div class="legend" style="gap:10px;align-items:center;">
-        <span style="color:#7dd3fc;font-weight:700;font-size:0.71rem;">DEST (PRI 0):</span>
-        <div class="legend-item"><span class="dot" style="background:#0284c7;"></span> Land + SMA 15</div>
-        <div class="legend-item"><span class="dot" style="background:#7c3aed;"></span> Solo Land (No SMA 15)</div>
+        <span style="color:#7dd3fc;font-weight:700;font-size:0.71rem;">DEST:</span>
+        <div class="legend-item"><span class="dot" style="background:#0284c7;"></span> LAND + SMA 15</div>
+        <div class="legend-item"><span class="dot" style="background:#7c3aed;"></span> ONLY LAND (NO SMA 15)</div>
         <span style="color:#475569;">|</span>
-        <div class="legend-item"><span class="dot" style="background:#dc2626;"></span> Non Agibile / SNOWTAM</div>
-        <div class="legend-item"><span class="dot" style="background:#334155;"></span> No Data</div>
+        <div class="legend-item"><span class="dot" style="background:#dc2626;"></span> BELOW MINIMA</div>
+        <div class="legend-item"><span class="dot" style="background:#334155;"></span> NO DATA</div>
       </div>
     </div>
 
@@ -1404,13 +1500,13 @@
           <tr>
             <th>PRI</th>
             <th>ICAO</th>
-            <th>METAR</th>
-            <th>TAF</th>
-            <th>CEILING ORA</th>
-            <th>VISIBILITÀ ORA</th>
+            <th>METAR TIME</th>
+            <th>TAF TIME</th>
+            <th>CEIL METAR</th>
+            <th>VIS METAR</th>
             <th>SNOWTAM</th>
             <th>SIG WX</th>
-            <th>PROFILO 24H (Z)</th>
+            <th>24H PROFILE (Z)</th>
           </tr>
         </thead>
         <tbody id="resumeTbody"></tbody>
@@ -2434,11 +2530,13 @@
             : `<span style="color:#cbd5e1;font-size:0.72rem;">${tafShort}</span>`;
         }
 
-        let snowCellHtml = `<span class="pill nd">N.D.</span>`;
+       let snowCellHtml = `<span class="pill nd">N.D.</span>`;
         if (apt.snowtam_ui_state === "CRITICO") {
           snowCellHtml = `<span class="pill nok">CRITICO</span>`;
         } else if (apt.snowtam_ui_state === "OK") {
           snowCellHtml = `<span class="pill ok">OK</span>`;
+        } else if (apt.snowtam_ui_state === "N.A.") {
+          snowCellHtml = `<span class="pill nd">N.A.</span>`;
         }
 
         let sigWxCellHtml = `<span style="color:#64748b;">—</span>`;
@@ -2507,9 +2605,9 @@
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
               <span>ALTERNATI (IN ORDINE DI PRIORITÀ)</span>
               <div class="legend" style="gap:12px;align-items:center;font-weight:600;text-transform:none;letter-spacing:0;">
-                <span style="color:#6ee7b7;font-weight:700;font-size:0.71rem;">ALT (PRI &gt; 0):</span>
-                <div class="legend-item"><span class="dot" style="background:#059669;"></span> SMA 30 (1 Alt)</div>
-                <div class="legend-item"><span class="dot" style="background:#d97706;"></span> SMA 15 (2 Alt)</div>
+                <span style="color:#6ee7b7;font-weight:700;font-size:0.71rem;">ALT:</span>
+                <div class="legend-item"><span class="dot" style="background:#059669;"></span> SMA 30</div>
+                <div class="legend-item"><span class="dot" style="background:#d97706;"></span> SMA 15</div>
               </div>
             </div>
           </td>`;
@@ -2524,11 +2622,50 @@
     function renderDetailPanel(apt, data) {
       const panel = document.getElementById("detailPanel");
       const isAlsOut = !!apt.als_out;
-      const hasSnow = apt.snowtam_alerts && apt.snowtam_alerts.length > 0;
+      const hasSnowCrit = apt.snowtam_alerts && apt.snowtam_alerts.length > 0;
+      const activeSnowtams = (apt.snowtams && apt.snowtams.length > 0)
+        ? apt.snowtams
+        : (apt.snowtam_alerts || []).map(s => ({ is_critical: true, reasons: s.reasons, valid_str: s.valid_str, raw: s.raw }));
 
-      let snowLine = hasSnow
-        ? `<div style="color:#fca5a5;font-weight:700;"><strong>SNOWTAM:</strong> ${apt.snowtam_alerts.map(s => `${s.reasons.join(", ")} (${s.valid_str})`).join(" | ")}</div>`
-        : `<div style="color:var(--text-muted);"><strong>SNOWTAM:</strong> ${apt.snowtam_ui_state === "OK" ? "OK (Nessuna contaminazione critica)" : "N.D. (" + apt.snowtam_note + ")"}</div>`;
+      let snowLine = "";
+      if (activeSnowtams.length > 0) {
+        const itemsHtml = activeSnowtams.map(s => {
+          const critCls = s.is_critical ? " critical" : "";
+          const badgeTxt = s.is_critical ? `CRITICO: ${s.reasons.join(", ")}` : "OK (Non critico)";
+          return `
+            <div class="snowtam-raw-item${critCls}">
+              <div class="snowtam-raw-meta">${escapeHtmlText(badgeTxt)} &bull; Validità: ${escapeHtmlText(s.valid_str)}</div>
+              <div>${escapeHtmlText(s.raw)}</div>
+            </div>`;
+        }).join("");
+        const summaryStyle = hasSnowCrit ? "color:#fca5a5;font-weight:700;" : "color:#6ee7b7;font-weight:700;";
+        const summaryText = hasSnowCrit
+          ? `CRITICO — ${escapeHtmlText(apt.snowtam_alerts.map(s => `${s.reasons.join(", ")} (${s.valid_str})`).join(" | "))} — Mostra / Nascondi (${activeSnowtams.length})`
+          : `OK (${activeSnowtams.length})`;
+        snowLine = `
+          <details class="snowtam-details">
+            <summary style="${summaryStyle}"><strong>SNOWTAM (${activeSnowtams.length}):</strong> ${summaryText}</summary>
+            <div class="snowtam-list">${itemsHtml}</div>
+          </details>`;
+      } else if (apt.snowtam_ui_state === "N.A.") {
+        snowLine = `<div style="color:var(--text-muted);"><strong>SNOWTAM:</strong> N.A. — Nessun SNOWTAM attivo (${escapeHtmlText(apt.notam_source || "Feed")})</div>`;
+      } else {
+        snowLine = `<div style="color:var(--text-muted);"><strong>SNOWTAM:</strong> N.D. (${escapeHtmlText(apt.snowtam_note)})</div>`;
+      }
+
+      let notamLine = "";
+      if (apt.notams && apt.notams.length > 0) {
+        const notamItemsHtml = apt.notams.map(n => `
+          <div class="notam-item">
+            <div class="notam-item-hdr">${escapeHtmlText(n.id)} &bull; ${escapeHtmlText(n.valid_str)}</div>
+            <div>${escapeHtmlText(n.text)}</div>
+          </div>`).join("");
+        notamLine = `
+          <details class="notam-details">
+            <summary><strong>NOTAM (${apt.notams.length}):</strong> source: (${escapeHtmlText(apt.notam_source || "Feed")})</summary>
+            <div class="notam-list">${notamItemsHtml}</div>
+          </details>`;
+      }
 
       let sigWxLine = "";
       if (apt.sig_wx_events && apt.sig_wx_events.length > 0) {
@@ -2717,12 +2854,14 @@
       const icaoCls = "icao-lbl " + statusCls;
       const untilCls = "until-chip " + statusCls;
       const tdfBadge = apt.tdf !== null && apt.tdf !== undefined ? `<span class="meta-badge">TDF: ${apt.tdf}</span>` : "";
+      const aptNameHtml = apt.name ? `<span class="apt-name-lbl" title="${escapeHtmlAttr(apt.name)}">${escapeHtmlText(apt.name)}</span>` : "";
 
       panel.innerHTML = `
         <div class="detail-top">
           <div class="detail-title">
             <span class="pri-tag">${apt.priority_label}</span>
             <span class="${icaoCls}">${apt.icao}</span>
+            ${aptNameHtml}
             <span class="${untilCls}">${apt.until_badge}</span>
             ${tdfBadge}
             <span class="meta-badge">VAR MAG: ${apt.var_mag}</span>
@@ -2739,9 +2878,10 @@
         </div>
 
         <div class="raw-box">
-          <div><strong>METAR (${apt.metar ? apt.metar.obs_time_str : "N.A."}):</strong> ${apt.metar ? apt.metar.raw : "N.A."}</div>
-          <div><strong>TAF (${apt.taf ? apt.taf.issue_time_str : "N.A."}):</strong> ${apt.taf ? apt.taf.raw : "N.A."}</div>
+          <div><strong>METAR (${apt.metar ? escapeHtmlText(apt.metar.obs_time_str) : "N.A."}):</strong> ${apt.metar ? escapeHtmlText(apt.metar.raw) : "N.A."}</div>
+          <div><strong>TAF (${apt.taf ? escapeHtmlText(apt.taf.issue_time_str) : "N.A."}):</strong> ${apt.taf ? escapeHtmlText(apt.taf.raw) : "N.A."}</div>
           ${snowLine}
+          ${notamLine}
           ${sigWxLine}
         </div>
 

@@ -33,20 +33,22 @@ def convert_vis_to_rvr(vis_meters: int, has_hials: bool, als_out: bool, is_night
     return int(round(vis_meters * factor))
 
 
-def is_night_utc(icao: str, dt_utc: datetime.datetime) -> bool:
-    AIRPORT_COORDS = {
-        "EYPA": (55.9732, 21.0939),
-        "EYKA": (54.9639, 24.0848),
-        "EYVI": (54.6341, 25.2858),
-        "EYSA": (55.8939, 23.3950),
-        "EETN": (59.4133, 24.8328),
-        "EEEI": (59.2603, 24.2006),
-        "EVGA": (56.6786, 23.2358),
-        "EVRA": (56.9236, 23.9711),
-        "EPMB": (54.0267, 19.1342),
-        "EPMM": (52.1956, 21.6558),
-    }
-    lat, lon = AIRPORT_COORDS.get(icao, (55.5, 24.0))
+STATION_COORDS_CACHE: Dict[str, Tuple[float, float]] = {}
+
+
+def is_night_utc(
+    icao: str,
+    dt_utc: datetime.datetime,
+    lat: Optional[float] = None,
+    lon: Optional[float] = None,
+) -> bool:
+    if lat is None or lon is None:
+        cached = STATION_COORDS_CACHE.get(icao.upper())
+        if cached is not None:
+            lat, lon = cached
+        else:
+            # Fallback neutro solo se nessuna coordinata è stata scaricata all'avvio
+            lat, lon = 45.0, 10.0
     doy = dt_utc.timetuple().tm_yday
     hour_utc = dt_utc.hour + dt_utc.minute / 60.0
 
@@ -421,22 +423,26 @@ def parse_metar_raw(raw_metar: str, ref_utc: datetime.datetime) -> Optional[Dict
     clean = normalize_metar_raw(raw_metar)
     if not clean:
         return None
+    # Scarta subito pagine HTML di errore (es. 404/502) o testi non METAR
+    if "<" in clean or ">" in clean or "<!DOCTYPE" in clean:
+        return None
     main_part = clean.split(" RMK ")[0]
     tokens = main_part.split(" ")
 
     # METAR NIL -> nessun dato valido disponibile
-    if "NIL" in tokens:
+    if "NIL" in tokens or len(tokens) < 3:
         return None
 
     obs_time_utc = None
-    for t in tokens[:4]:
+    for t in tokens[:6]:
         m = re.match(r"^(\d{2})(\d{2})(\d{2})Z$", t)
         if m:
             obs_time_utc = resolve_ddhh_to_utc(int(m.group(1)), int(m.group(2)), int(m.group(3)), ref_utc)
             break
 
+    # Un METAR valido DEVE contenere il gruppo orario DDHHMMZ (non inventare ref_utc su testo invalido)
     if obs_time_utc is None:
-        obs_time_utc = ref_utc
+        return None
 
     trend_idx = None
     for i, t in enumerate(tokens):
@@ -890,75 +896,6 @@ def get_taf_conditions_at_hour(taf_data: Optional[Dict[str, Any]], hour_start: d
 
 
 # ==============================================================================
-# SNOWTAM PARSER
-# ==============================================================================
-def parse_snowtam_text(raw_text: str, ref_utc: datetime.datetime) -> List[Dict[str, Any]]:
-    if not raw_text:
-        return []
-
-    alerts = []
-    blocks = re.split(r"(?=\b[A-Z]\d{4}/\d{2}\b|\bSNOWTAM\b)", raw_text.upper())
-    for blk in blocks:
-        blk = blk.strip()
-        if not blk:
-            continue
-
-        reasons = []
-        if re.search(r"\b(WET\s+)?ICE\b", blk):
-            reasons.append("ICE rilevato")
-        if re.search(r"\bCOMPACTED\s+SNOW\b", blk):
-            reasons.append("COMPACTED SNOW rilevato")
-        if re.search(r"\bSTANDING\s+WATER\b", blk):
-            reasons.append("STANDING WATER rilevato")
-
-        for dm in re.finditer(r"\b(\d{1,3})\s*MM\b", blk):
-            depth_mm = int(dm.group(1))
-            if depth_mm > 3:
-                reasons.append(f"Contaminante > 3mm ({depth_mm}mm)")
-
-        if not reasons:
-            continue
-
-        valid_from = None
-        valid_to = None
-        mb = re.search(r"\bB\)\s*(\d{10})\b", blk)
-        mc = re.search(r"\bC\)\s*(\d{10}|PERM)\b", blk)
-        if mb:
-            s = mb.group(1)
-            valid_from = datetime.datetime(2000 + int(s[0:2]), int(s[2:4]), int(s[4:6]), int(s[6:8]), int(s[8:10]), tzinfo=datetime.timezone.utc)
-        if mc:
-            if mc.group(1) == "PERM":
-                valid_to = ref_utc + datetime.timedelta(days=365)
-            else:
-                s = mc.group(1)
-                valid_to = datetime.datetime(2000 + int(s[0:2]), int(s[2:4]), int(s[4:6]), int(s[6:8]), int(s[8:10]), tzinfo=datetime.timezone.utc)
-
-        if not valid_from:
-            mt = re.search(r"\b(\d{2})(\d{2})(\d{2})(\d{2})\b", blk)
-            if mt:
-                try:
-                    valid_from = datetime.datetime(ref_utc.year, int(mt.group(1)), int(mt.group(2)), int(mt.group(3)), int(mt.group(4)), tzinfo=datetime.timezone.utc)
-                    valid_to = valid_from + datetime.timedelta(hours=8)
-                except ValueError:
-                    pass
-
-        if not valid_from:
-            valid_from = ref_utc - datetime.timedelta(hours=1)
-        if not valid_to:
-            valid_to = valid_from + datetime.timedelta(hours=8)
-
-        alerts.append({
-            "reasons": list(dict.fromkeys(reasons)),
-            "valid_from": valid_from,
-            "valid_to": valid_to,
-            "valid_str": f"{valid_from.strftime('%d/%m %H:%MZ')} -> {valid_to.strftime('%d/%m %H:%MZ')}",
-            "raw": blk[:400],
-        })
-
-    return alerts
-
-
-# ==============================================================================
 # FAST NON-BLOCKING LIVE FETCHERS (TLS VERIFICATION + FALLBACK + LOGGING)
 # ==============================================================================
 import warnings
@@ -1000,6 +937,26 @@ def _wininet_request(
 
     wininet.InternetCloseHandle.argtypes = [HINTERNET]
     wininet.InternetCloseHandle.restype = BOOL
+
+    wininet.HttpQueryInfoW.argtypes = [HINTERNET, DWORD, LPVOID, ctypes.POINTER(DWORD), ctypes.POINTER(DWORD)]
+    wininet.HttpQueryInfoW.restype = BOOL
+
+    HTTP_QUERY_STATUS_CODE = 19
+    HTTP_QUERY_FLAG_NUMBER = 0x20000000
+
+    def _check_wininet_http_status(handle) -> None:
+        status_val = DWORD(0)
+        buf_len = DWORD(ctypes.sizeof(status_val))
+        idx_val = DWORD(0)
+        if wininet.HttpQueryInfoW(
+            handle,
+            HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER,
+            ctypes.byref(status_val),
+            ctypes.byref(buf_len),
+            ctypes.byref(idx_val),
+        ):
+            if status_val.value >= 400:
+                raise RuntimeError(f"WinINet HTTP {status_val.value} error for {url}")
 
     INTERNET_OPEN_TYPE_PRECONFIG = 0
     INTERNET_FLAG_RELOAD = 0x80000000
@@ -1091,6 +1048,8 @@ def _wininet_request(
                     if not sent:
                         raise RuntimeError(f"HttpSendRequestW failed: {ctypes.get_last_error()}")
 
+                    _check_wininet_http_status(h_req)
+
                     chunks = []
                     buf_size = 8192
                     buf = ctypes.create_string_buffer(buf_size)
@@ -1113,6 +1072,7 @@ def _wininet_request(
             raise RuntimeError(f"InternetOpenUrlW failed: {ctypes.get_last_error()}")
 
         try:
+            _check_wininet_http_status(h_url)
             chunks = []
             buf_size = 8192
             buf = ctypes.create_string_buffer(buf_size)
@@ -1276,14 +1236,17 @@ def fetch_live_metar_taf(icaos: List[str]) -> Dict[str, Dict[str, Optional[str]]
                         headers_dict=headers,
                         timeout=6,
                     )
-                    lines = [l.strip() for l in txt_m.replace("\r\n", "\n").splitlines() if l.strip()]
-                    if lines:
-                        cand_m = normalize_metar_raw(lines[-1])
-                        winner, changed = pick_newer_metar(results[icao]["metar"], cand_m, ref_utc)
-                        if changed:
-                            results[icao]["metar"] = winner
-                            results[icao]["source"] = "tgftp.nws.noaa.gov"
-                            results[icao]["error"] = None
+                    if txt_m and "<" not in txt_m and ">" not in txt_m:
+                        lines = [l.strip() for l in txt_m.replace("\r\n", "\n").splitlines() if l.strip()]
+                        if lines:
+                            cand_m = normalize_metar_raw(lines[-1])
+                            m_hdr = _metar_hdr_re.match(cand_m or "")
+                            if cand_m and m_hdr and m_hdr.group(1) == icao and re.search(r"\b\d{6}Z\b", cand_m):
+                                winner, changed = pick_newer_metar(results[icao]["metar"], cand_m, ref_utc)
+                                if changed:
+                                    results[icao]["metar"] = winner
+                                    results[icao]["source"] = "tgftp.nws.noaa.gov"
+                                    results[icao]["error"] = None
                 except Exception as e:
                     if not results[icao]["error"]:
                         results[icao]["error"] = str(e)
@@ -1294,14 +1257,17 @@ def fetch_live_metar_taf(icaos: List[str]) -> Dict[str, Dict[str, Optional[str]]
                         headers_dict=headers,
                         timeout=6,
                     )
-                    lines = [l.strip() for l in txt_t.replace("\r\n", "\n").splitlines() if l.strip()]
-                    if len(lines) >= 2:
-                        # La riga 0 su tgftp è il timestamp YYYY/MM/DD HH:MM; le righe successive possono avere 'TAF' duplicato
-                        body_lines = lines[1:] if re.match(r"^\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}", lines[0]) else lines
-                        cand_t = normalize_taf_raw(" ".join(body_lines))
-                        winner, changed = pick_newer_taf(results[icao]["taf"], cand_t, ref_utc)
-                        if changed:
-                            results[icao]["taf"] = winner
+                    if txt_t and "<" not in txt_t and ">" not in txt_t:
+                        lines = [l.strip() for l in txt_t.replace("\r\n", "\n").splitlines() if l.strip()]
+                        if len(lines) >= 2:
+                            # La riga 0 su tgftp è il timestamp YYYY/MM/DD HH:MM; le righe successive possono avere 'TAF' duplicato
+                            body_lines = lines[1:] if re.match(r"^\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}", lines[0]) else lines
+                            cand_t = normalize_taf_raw(" ".join(body_lines))
+                            t_hdr = _taf_hdr_re.match(cand_t or "")
+                            if cand_t and t_hdr and t_hdr.group(1) == icao and re.search(r"\b\d{4}/\d{4}\b", cand_t):
+                                winner, changed = pick_newer_taf(results[icao]["taf"], cand_t, ref_utc)
+                                if changed:
+                                    results[icao]["taf"] = winner
                 except Exception:
                     pass
 
@@ -1318,11 +1284,115 @@ def fetch_live_metar_taf(icaos: List[str]) -> Dict[str, Dict[str, Optional[str]]
 
     return results
 
-def fetch_live_snowtams(icaos: List[str]) -> Dict[str, Dict[str, Any]]:
+def _format_station_name(raw_name: str) -> str:
+    """Pulisce e formatta il nome aeroporto scaricato da aviationweather.gov."""
+    s = re.sub(r"\s+", " ", (raw_name or "").strip())
+    if not s:
+        return ""
+    if s.isupper() and len(s) > 4:
+        # Converte nomi tutto-maiuscolo (es. 'MALBORK AB') preservando sigle comuni
+        acronyms = {"AB", "AFB", "RAF", "NAS", "INTL", "AP", "AF", "AD"}
+        words = []
+        for w in s.split(" "):
+            words.append(w if w in acronyms else w.capitalize())
+        s = " ".join(words)
+    return s[:64]
+
+
+def fetch_station_metadata(icaos: List[str]) -> Dict[str, Dict[str, Any]]:
     """
-    Feed SNOWTAM automatico disabilitato: restituisce stato di verifica manuale/EAD.
+    Scarica una sola volta (all'avvio del server) latitudine, longitudine e nome aeroporto
+    per qualsiasi elenco di codici ICAO tramite le API ufficiali di aviationweather.gov
+    (stationinfo + airport in parallelo per coprire anche basi militari/non-METAR).
     """
-    return {
-        icao: {"raw_snowtams": [], "status": "UNAVAILABLE", "note": "Verifica manuale / EAD"}
-        for icao in icaos
+    import json
+
+    meta: Dict[str, Dict[str, Any]] = {
+        ic: {"name": "", "lat": None, "lon": None, "source": "None"} for ic in icaos
     }
+    if not icaos:
+        return meta
+
+    icao_set = set(icaos)
+    ids_param = ",".join(icaos)
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Accept": "application/json",
+    }
+
+    stationinfo_rows: List[Dict[str, Any]] = []
+    airport_rows: List[Dict[str, Any]] = []
+
+    def _fetch_endpoint(url: str) -> List[Dict[str, Any]]:
+        txt = _fetch_text_resilient(url, headers_dict=headers, timeout=6)
+        if not txt:
+            return []
+        data = json.loads(txt)
+        return data if isinstance(data, list) else []
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        fut_si = pool.submit(
+            _fetch_endpoint,
+            f"https://aviationweather.gov/api/data/stationinfo?ids={ids_param}&format=json",
+        )
+        fut_ap = pool.submit(
+            _fetch_endpoint,
+            f"https://aviationweather.gov/api/data/airport?ids={ids_param}&format=json",
+        )
+        try:
+            stationinfo_rows = fut_si.result(timeout=8)
+        except Exception as e:
+            _tls_log(f"WARN: stationinfo non disponibile: {type(e).__name__}: {e}")
+        try:
+            airport_rows = fut_ap.result(timeout=8)
+        except Exception as e:
+            _tls_log(f"WARN: airport info non disponibile: {type(e).__name__}: {e}")
+
+    def _ingest_rows(rows: List[Dict[str, Any]], src_label: str) -> None:
+        for item in rows:
+            if not isinstance(item, dict):
+                continue
+            ic = str(item.get("icaoId") or item.get("id") or item.get("icao") or "").strip().upper()
+            if ic not in icao_set:
+                continue
+            entry = meta[ic]
+            # Nome: preferisce il primo nome non vuoto trovato (stationinfo 'site' ha priorità)
+            if not entry["name"]:
+                raw_n = str(item.get("site") or item.get("name") or "").strip()
+                fmt_n = _format_station_name(raw_n)
+                if fmt_n:
+                    entry["name"] = fmt_n
+            # Coordinate: valida range lat/lon
+            if entry["lat"] is None or entry["lon"] is None:
+                try:
+                    lat_v = float(item.get("lat"))
+                    lon_v = float(item.get("lon"))
+                    if -90.0 <= lat_v <= 90.0 and -180.0 <= lon_v <= 180.0:
+                        entry["lat"] = round(lat_v, 5)
+                        entry["lon"] = round(lon_v, 5)
+                        entry["source"] = src_label
+                except (TypeError, ValueError):
+                    pass
+
+    # Prima stationinfo (nomi solitamente più puliti), poi airport per completare eventuali mancanti
+    _ingest_rows(stationinfo_rows, "stationinfo")
+    _ingest_rows(airport_rows, "airport")
+
+    # Calcola centroide degli aeroporti trovati come fallback locale per eventuali basi non censite
+    found_coords = [(v["lat"], v["lon"]) for v in meta.values() if v["lat"] is not None and v["lon"] is not None]
+    if found_coords:
+        avg_lat = round(sum(c[0] for c in found_coords) / len(found_coords), 5)
+        avg_lon = round(sum(c[1] for c in found_coords) / len(found_coords), 5)
+        for ic, entry in meta.items():
+            if entry["lat"] is None or entry["lon"] is None:
+                entry["lat"] = avg_lat
+                entry["lon"] = avg_lon
+                entry["source"] = "centroid_fallback"
+
+    # Aggiorna cache globale coordinate in RAM
+    for ic, entry in meta.items():
+        if entry["lat"] is not None and entry["lon"] is not None:
+            STATION_COORDS_CACHE[ic] = (entry["lat"], entry["lon"])
+
+    return meta
+
