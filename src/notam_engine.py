@@ -711,7 +711,7 @@ def _fetch_lithuania_manual(icao: str) -> Dict[str, Any]:
     return make_empty_notam_entry(
         status="UNAVAILABLE",
         source="Manual",
-        note="Verifica manuale su ans.lt / EAD (Cloudflare)",
+        note="IMPOSSIBILE SCARICARE I DATI - VERIFICA SU ans.lt",
     )
 
 
