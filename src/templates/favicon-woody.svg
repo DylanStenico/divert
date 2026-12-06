@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Bandana rossa -->
+  <path d="M18 46 Q32 54 46 46 L42 58 Q32 62 22 58 Z" fill="#D32F2F" stroke="#7F0000" stroke-width="2"/>
+  <path d="M29 50 L35 50 L33 56 L31 56 Z" fill="#B71C1C"/>
+  
+  <!-- Orecchie -->
+  <ellipse cx="17" cy="34" rx="3.5" ry="5" fill="#F5CBA7" stroke="#5D4037" stroke-width="1.5"/>
+  <ellipse cx="47" cy="34" rx="3.5" ry="5" fill="#F5CBA7" stroke="#5D4037" stroke-width="1.5"/>
+
+  <!-- Viso -->
+  <path d="M18 24 C18 40 22 48 32 49 C42 48 46 40 46 24 Z" fill="#F5CBA7" stroke="#5D4037" stroke-width="1.8"/>
+
+  <!-- Capelli castani laterali -->
+  <path d="M18 24 C18 28 20 31 21 31 L21 24 Z" fill="#4E342E"/>
+  <path d="M46 24 C46 28 44 31 43 31 L43 24 Z" fill="#4E342E"/>
+
+  <!-- Sopracciglia -->
+  <path d="M22 28 Q25 26 28 28" fill="none" stroke="#4E342E" stroke-width="2" stroke-linecap="round"/>
+  <path d="M36 28 Q39 26 42 28" fill="none" stroke="#4E342E" stroke-width="2" stroke-linecap="round"/>
+
+  <!-- Occhi -->
+  <ellipse cx="25.5" cy="32" rx="2.8" ry="3.2" fill="#FFFFFF" stroke="#5D4037" stroke-width="1"/>
+  <circle cx="25.5" cy="32.2" r="1.5" fill="#4E342E"/>
+  <circle cx="26" cy="31.5" r="0.5" fill="#FFFFFF"/>
+
+  <ellipse cx="38.5" cy="32" rx="2.8" ry="3.2" fill="#FFFFFF" stroke="#5D4037" stroke-width="1"/>
+  <circle cx="38.5" cy="32.2" r="1.5" fill="#4E342E"/>
+  <circle cx="39" cy="31.5" r="0.5" fill="#FFFFFF"/>
+
+  <!-- Naso -->
+  <path d="M32 31 L31 37 Q32 38 33.5 37" fill="none" stroke="#8D6E63" stroke-width="1.8" stroke-linecap="round"/>
+
+  <!-- Sorriso -->
+  <path d="M26 41 Q32 45.5 38 41" fill="none" stroke="#5D4037" stroke-width="2" stroke-linecap="round"/>
+
+  <!-- Cappello da cowboy (Tesa) -->
+  <path d="M4 23 C4 18 18 16 32 16 C46 16 60 18 60 23 C60 27 46 26 32 26 C18 26 4 27 4 23 Z" fill="#8D5524" stroke="#4E2A0C" stroke-width="2"/>
+  
+  <!-- Cappello da cowboy (Corona) -->
+  <path d="M16 21 C16 10 21 6 26 8 C29 9 35 9 38 8 C43 6 48 10 48 21 Z" fill="#A0622D" stroke="#4E2A0C" stroke-width="2"/>
+  
+  <!-- Fascia intrecciata sul cappello -->
+  <path d="M16.5 20 Q32 22 47.5 20" fill="none" stroke="#4E2A0C" stroke-width="2.5"/>
+  <path d="M17 20 Q32 22 47 20" fill="none" stroke="#D7CCC8" stroke-width="1" stroke-dasharray="2,2"/>
+</svg>

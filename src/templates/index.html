@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>D.I.V.E.R.T. by Woody</title>
+  <link rel="icon" type="image/svg+xml" href="favicon-woody.svg">
   <style>
     :root {
       --bg-main: #0b111e;
@@ -1461,7 +1462,7 @@
           <span class="brand-author">by Woody</span>
         </div>
         <div class="brand-subtitle">
-          <span class="acr">D</span>ynamic <span class="acr">I</span>FR <span class="acr">V</span>isibility &amp; <span class="acr">E</span>nvironmental <span class="acr">R</span>eal-<span class="acr">T</span>ime Tracker
+          <span class="acr">D</span>ynamic <span class="acr">I</span>FR <span class="acr">V</span>isibility &amp; <span class="acr">E</span>nvironmental <span class="acr">R</span>ealtime <span class="acr">T</span>racker
         </div>
       </div>
     </div>
@@ -2533,10 +2534,8 @@
        let snowCellHtml = `<span class="pill nd">N.D.</span>`;
         if (apt.snowtam_ui_state === "CRITICO") {
           snowCellHtml = `<span class="pill nok">CRITICO</span>`;
-        } else if (apt.snowtam_ui_state === "OK") {
-          snowCellHtml = `<span class="pill ok">OK</span>`;
-        } else if (apt.snowtam_ui_state === "N.A.") {
-          snowCellHtml = `<span class="pill nd">N.A.</span>`;
+        } else if (apt.snowtam_ui_state === "OK" || apt.snowtam_ui_state === "N.A.") {
+          snowCellHtml = `<span class="pill ok">${escapeHtmlText(apt.snowtam_ui_state)}</span>`;
         }
 
         let sigWxCellHtml = `<span style="color:#64748b;">—</span>`;

@@ -9,3 +9,13 @@
 2026-12-05 14:14:17Z | IP=server-internal | ACTION=SERVER_START | EXCEL=LUT ALT DESIG. v1.1.xlsx PIN_SET=False | UA=server-internal
 2026-12-05 14:31:49Z | IP=server-internal | ACTION=SERVER_START | EXCEL=LUT ALT DESIG. v1.1.xlsx PIN_SET=False | UA=server-internal
 2026-12-05 14:35:43Z | IP=server-internal | ACTION=SERVER_START | EXCEL=LUT ALT DESIG. v1.1.xlsx PIN_SET=False | UA=server-internal
+2026-12-05 14:36:15Z | IP=server-internal | ACTION=SERVER_START | EXCEL=LUT ALT DESIG. v1.1.xlsx PIN_SET=False | UA=server-internal
+2026-12-06 08:22:34Z | IP=server-internal | ACTION=SERVER_START | EXCEL=LUT ALT DESIG. v1.1.xlsx PIN_SET=False | UA=server-internal
+2026-12-06 15:01:36Z | IP=server-internal | ACTION=SERVER_START | EXCEL=  PIN_SET=False | UA=server-internal
+2026-12-06 21:42:19Z | IP=server-internal | ACTION=SERVER_START | EXCEL=LUT ALT DESIG. v1.1.xlsx PIN_SET=False | UA=server-internal
+2026-12-06 21:48:09Z | IP=server-internal | ACTION=SERVER_START | EXCEL=LUT ALT DESIG. v1.1.xlsx PIN_SET=False | UA=server-internal
+2026-12-06 21:48:22Z | IP=127.0.0.1 | ACTION=SSE_REJECTED | ACTIVE=8/8 | UA=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36
+2026-12-06 21:48:25Z | IP=127.0.0.1 | ACTION=SSE_REJECTED | ACTIVE=8/8 | UA=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36
+2026-12-06 21:48:33Z | IP=server-internal | ACTION=SERVER_START | EXCEL=LUT ALT DESIG. v1.1.xlsx PIN_SET=False | UA=server-internal
+2026-12-06 21:58:00Z | IP=server-internal | ACTION=SERVER_START | EXCEL=LUT ALT DESIG. v1.1.xlsx PIN_SET=False | UA=server-internal
+2026-12-06 22:01:26Z | IP=server-internal | ACTION=SERVER_START | EXCEL=LUT ALT DESIG. v1.1.xlsx PIN_SET=False | UA=server-internal

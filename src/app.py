@@ -15,7 +15,7 @@ import datetime
 from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List, Any, Optional, Tuple
 import openpyxl
-from flask import Flask, render_template, request, jsonify, Response, stream_with_context
+from flask import Flask, render_template, request, jsonify, Response, stream_with_context, send_from_directory
 
 
 def resource_path(relative_path: str) -> str:
@@ -1709,11 +1709,15 @@ def index():
     ensure_background_poller()
     return render_template("index.html")
 
-
+@app.route("/favicon-woody.svg")
 @app.route("/favicon.ico")
 def favicon():
-    return "", 204
-
+    templates_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
+    return send_from_directory(
+        templates_dir,
+        "favicon-woody.svg",
+        mimetype="image/svg+xml"
+    )
 
 @app.route("/api/heartbeat", methods=["GET"])
 def api_heartbeat():
