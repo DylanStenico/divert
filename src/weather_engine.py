@@ -258,6 +258,7 @@ def compute_wind_components(
         "note": f"RWY {rwy_mag:03d}°M ({int(round(rwy_true)):03d}°T){var_range_note}",
     }
 
+
 # ==============================================================================
 # METAR & TAF PARSER
 # ==============================================================================
@@ -1451,4 +1452,3 @@ def fetch_station_metadata(icaos: List[str]) -> Dict[str, Dict[str, Any]]:
             STATION_COORDS_CACHE[ic] = (entry["lat"], entry["lon"])
 
     return meta
-
