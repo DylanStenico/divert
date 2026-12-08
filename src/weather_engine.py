@@ -112,8 +112,9 @@ def compute_wind_components(
     rwy_str: Optional[str],
     var_mag_str: str,
     wind_raw: Optional[str] = None,
+    circling_rwys: Optional[List[Any]] = None,
 ) -> Dict[str, Any]:
-    if not rwy_str or rwy_str == "CIRCLING" or wind_spd_kt is None:
+    if wind_spd_kt is None:
         return {
             "crosswind_kt": None,
             "crosswind_gust_kt": None,
@@ -124,8 +125,64 @@ def compute_wind_components(
             "note": "N/A",
         }
 
-    m = re.match(r"^(\d{2})", str(rwy_str).strip())
+    rwy_clean = str(rwy_str).strip() if rwy_str is not None else ""
+    m = re.match(r"^(\d{2})", rwy_clean) if rwy_clean and rwy_clean.upper() != "CIRCLING" else None
+
     if not m:
+        if circling_rwys:
+            rwy_comps: List[Dict[str, Any]] = []
+            rwy_labels: List[str] = []
+            seen_keys = set()
+            for item in circling_rwys:
+                if isinstance(item, (tuple, list)) and len(item) >= 2:
+                    r_item, v_item = item[0], item[1]
+                else:
+                    r_item, v_item = item, var_mag_str
+                rc = str(r_item or "").strip()
+                mr = re.match(r"^(\d{2})", rc)
+                if not mr:
+                    continue
+                vc = str(v_item or var_mag_str or "0E").strip()
+                k = (int(mr.group(1)) * 10, vc.upper())
+                if k in seen_keys:
+                    continue
+                seen_keys.add(k)
+                rwy_labels.append(rc)
+                comp = compute_wind_components(
+                    wind_dir_true=wind_dir_true,
+                    wind_spd_kt=wind_spd_kt,
+                    wind_gust_kt=wind_gust_kt,
+                    rwy_str=rc,
+                    var_mag_str=vc,
+                    wind_raw=wind_raw,
+                    circling_rwys=None,
+                )
+                if comp.get("crosswind_gust_kt") is not None:
+                    rwy_comps.append(comp)
+
+            if rwy_comps:
+                max_xw = max(c["crosswind_kt"] for c in rwy_comps if c.get("crosswind_kt") is not None)
+                max_xw_g = max(c["crosswind_gust_kt"] for c in rwy_comps if c.get("crosswind_gust_kt") is not None)
+                max_hw = max(c["max_headwind_kt"] for c in rwy_comps if c.get("max_headwind_kt") is not None)
+                max_tw = max(c["max_tailwind_kt"] for c in rwy_comps if c.get("max_tailwind_kt") is not None)
+                hw_steady_cands = [c["headwind_kt"] for c in rwy_comps if c.get("headwind_kt") is not None]
+                worst_steady_hw = min(hw_steady_cands, key=lambda v: (-abs(v), v)) if hw_steady_cands else None
+                is_var = any(c.get("is_variable_dir", False) for c in rwy_comps)
+                note = (
+                    "VRB/UNK (worst-case tutte le direzioni)"
+                    if wind_dir_true is None
+                    else f"CIRCLING (max su RWY {', '.join(rwy_labels)})"
+                )
+                return {
+                    "crosswind_kt": round(max_xw, 1),
+                    "crosswind_gust_kt": round(max_xw_g, 1),
+                    "headwind_kt": round(worst_steady_hw, 1) if worst_steady_hw is not None else None,
+                    "max_headwind_kt": round(max_hw, 1),
+                    "max_tailwind_kt": round(max_tw, 1),
+                    "is_variable_dir": is_var,
+                    "note": note,
+                }
+
         return {
             "crosswind_kt": None,
             "crosswind_gust_kt": None,
@@ -200,7 +257,6 @@ def compute_wind_components(
         "rwy_true": round(rwy_true, 1),
         "note": f"RWY {rwy_mag:03d}°M ({int(round(rwy_true)):03d}°T){var_range_note}",
     }
-
 
 # ==============================================================================
 # METAR & TAF PARSER
