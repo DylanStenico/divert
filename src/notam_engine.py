@@ -523,7 +523,7 @@ def parse_snowtam_entries(raw_text: str, ref_utc: datetime.datetime) -> List[Dic
             merged_blocks.append(blk)
 
     grf_depth_re = re.compile(
-        r"\b[0-6]/[0-6]/[0-6]\s+(?:NR|\d{1,3})/(?:NR|\d{1,3})/(?:NR|\d{1,3})\s+(NR|\d{1,3})/(NR|\d{1,3})/(NR|\d{1,3})\b"
+        r"\b(?:NR|[0-6])/(?:NR|[0-6])/(?:NR|[0-6])\s+(?:NR|\d{1,3})/(?:NR|\d{1,3})/(?:NR|\d{1,3})\s+(NR|\d{1,3})/(NR|\d{1,3})/(NR|\d{1,3})\b"
     )
 
     for blk in merged_blocks:
@@ -553,15 +553,24 @@ def parse_snowtam_entries(raw_text: str, ref_utc: datetime.datetime) -> List[Dic
         valid_from, valid_to, _ = _extract_bc_validity(blk, ref_utc)
 
         if not valid_from:
-            mt = re.search(r"\b[A-Z]{4}\s+(\d{2})(\d{2})(\d{2})(\d{2})\b", blk)
-            if not mt:
-                mt = re.search(r"\b(\d{2})(\d{2})(\d{2})(\d{2})\b", blk)
-            if mt:
+            dt_cands: List[datetime.datetime] = []
+            for mt in re.finditer(r"\b[A-Z]{4}\s+(\d{2})(\d{2})(\d{2})(\d{2})\b", blk):
                 mm, dd, hh, mi = int(mt.group(1)), int(mt.group(2)), int(mt.group(3)), int(mt.group(4))
                 if 1 <= mm <= 12 and 1 <= dd <= 31 and 0 <= hh <= 23 and 0 <= mi <= 59:
-                    valid_from = _resolve_mmddhhmm_utc(mm, dd, hh, mi, ref_utc)
-                    if valid_from:
-                        valid_to = valid_from + datetime.timedelta(hours=8)
+                    cand = _resolve_mmddhhmm_utc(mm, dd, hh, mi, ref_utc)
+                    if cand:
+                        dt_cands.append(cand)
+            if not dt_cands:
+                mt = re.search(r"\b(\d{2})(\d{2})(\d{2})(\d{2})\b", blk)
+                if mt:
+                    mm, dd, hh, mi = int(mt.group(1)), int(mt.group(2)), int(mt.group(3)), int(mt.group(4))
+                    if 1 <= mm <= 12 and 1 <= dd <= 31 and 0 <= hh <= 23 and 0 <= mi <= 59:
+                        cand = _resolve_mmddhhmm_utc(mm, dd, hh, mi, ref_utc)
+                        if cand:
+                            dt_cands.append(cand)
+            if dt_cands:
+                valid_from = max(dt_cands)
+                valid_to = valid_from + datetime.timedelta(hours=8)
 
         if not valid_from:
             valid_from = ref_utc - datetime.timedelta(hours=1)
@@ -846,9 +855,173 @@ def _extract_json_validity_bcd(item: Dict[str, Any], ref_utc: datetime.datetime)
     return b_str, c_str, d_str
 
 
+def _reconstruct_eans_snowtam_to_raw(item: Dict[str, Any], fallback_icao: str = "") -> Tuple[Optional[str], List[str]]:
+    """
+    Converte un record di `dynamicData.snowtams` di aim.eans.ee (area24.json),
+    es. {"id": "...", "number": 185, "aerodrome": "EEKA", "runway": [{"time": "...", "designator": "14", "thirds": [...]}]},
+    in una stringa SNOWTAM GRF ICAO canonica compatibile con `parse_snowtam_entries`.
+    """
+    ref_utc = datetime.datetime.now(datetime.timezone.utc)
+
+    icaos_found: List[str] = []
+    loc_val = _ci_get(
+        item,
+        "aerodrome", "itemA", "item_a", "a", "icao", "icaoId", "icao_id",
+        "location", "locations", "ad", "station",
+    )
+    if isinstance(loc_val, list):
+        for x in loc_val:
+            for code in re.findall(r"\b[A-Z]{4}\b", str(x).upper()):
+                if code not in icaos_found:
+                    icaos_found.append(code)
+    elif loc_val is not None:
+        for code in re.findall(r"\b[A-Z]{4}\b", str(loc_val).upper()):
+            if code not in icaos_found:
+                icaos_found.append(code)
+
+    if fallback_icao and fallback_icao.upper() not in icaos_found:
+        icaos_found.append(fallback_icao.upper())
+
+    raw_candidate = _ci_get(
+        item,
+        "raw", "rawText", "raw_text", "icaoMessage", "icao_message",
+        "fullText", "full_text", "message", "snowtamText", "content",
+    )
+    if isinstance(raw_candidate, str) and raw_candidate.strip():
+        raw_str = re.sub(r"\s+", " ", raw_candidate.strip())
+        for m in re.finditer(r"\b(?:A\)|SNOWTAM\s+\d{4}|SW[A-Z]{2}\d{4})\s+([A-Z]{4})\b", raw_str.upper()):
+            if m.group(1) not in icaos_found:
+                icaos_found.append(m.group(1))
+        return raw_str, icaos_found
+
+    ad_code = icaos_found[0] if icaos_found else ""
+
+    num_val = _ci_get(item, "number", "snowtamNumber", "notamNumber", "no", "num")
+    if num_val is not None and not isinstance(num_val, (dict, list)):
+        num_s = str(num_val).strip().upper()
+        if re.match(r"^(?:SNOWTAM\s+\d+|SW[A-Z]{2}\d+)", num_s):
+            header = num_s
+        elif num_s.isdigit():
+            header = f"SNOWTAM {num_s.zfill(4)}"
+        else:
+            header = f"SNOWTAM {num_s}" if num_s else "SNOWTAM 0000"
+    else:
+        header = "SNOWTAM 0000"
+
+    runways_val = _ci_get(item, "runway", "runways", "rwy", "rwys")
+    if isinstance(runways_val, dict):
+        runway_list = [runways_val]
+    elif isinstance(runways_val, list):
+        runway_list = [r for r in runways_val if isinstance(r, dict)]
+    else:
+        runway_list = []
+
+    if not runway_list and not _ci_get(item, "text", "plainLanguage", "remarks", "comment", "comments"):
+        return None, icaos_found
+
+    parts: List[str] = [header]
+    root_time_val = _ci_get(item, "time", "observationTime", "dateTime", "timestamp", "issued", "createdAt")
+
+    for rwy in runway_list:
+        t_val = _ci_get(rwy, "time", "observationTime", "dateTime", "timestamp", "issued", "validFrom") or root_time_val
+        dt = _parse_any_notam_dt_utc(t_val, ref_utc)
+        mmddhhmm = dt.strftime("%m%d%H%M") if dt else ref_utc.strftime("%m%d%H%M")
+
+        rwy_parts: List[str] = []
+        if ad_code:
+            rwy_parts.append(ad_code)
+        rwy_parts.append(mmddhhmm)
+
+        desig = _ci_get(rwy, "designator", "runway", "rwy", "name", "id")
+        if desig is not None and str(desig).strip():
+            rwy_parts.append(str(desig).strip().upper())
+
+        thirds_raw = _ci_get(rwy, "thirds", "sections", "parts", "conditions")
+        if isinstance(thirds_raw, list) and thirds_raw:
+            thirds_norm = [th if isinstance(th, dict) else {} for th in thirds_raw[:3]]
+            while len(thirds_norm) < 3:
+                thirds_norm.append({})
+
+            codes: List[str] = []
+            covs: List[str] = []
+            deps: List[str] = []
+            conds: List[str] = []
+
+            for th in thirds_norm:
+                c_v = _ci_get(th, "code", "rwycc", "conditionCode")
+                c_s = str(c_v).strip().upper() if c_v is not None and str(c_v).strip() != "" else "NR"
+                codes.append(c_s)
+
+                cov_v = _ci_get(th, "coverage", "cov", "percent")
+                if cov_v is not None and str(cov_v).strip() != "":
+                    cov_s = str(cov_v).strip().upper().rstrip("%").strip() or "NR"
+                else:
+                    cov_s = "NR"
+                covs.append(cov_s)
+
+                dep_v = _ci_get(th, "depth", "dep", "thickness")
+                if dep_v is not None and str(dep_v).strip() != "":
+                    dep_s = re.sub(r"\s*MM$", "", str(dep_v).strip().upper()).strip()
+                    if re.match(r"^\d+\.\d+$", dep_s):
+                        dep_s = str(int(round(float(dep_s))))
+                    if not dep_s:
+                        dep_s = "NR"
+                else:
+                    dep_s = "NR"
+                deps.append(dep_s)
+
+                cond_v = _ci_get(th, "condition", "contaminant", "description", "desc", "state")
+                if cond_v is not None and str(cond_v).strip() != "":
+                    cond_s = re.sub(r"\s+", " ", str(cond_v).strip().upper().replace("_", " "))
+                else:
+                    cond_s = "NR"
+                conds.append(cond_s)
+
+            rwy_parts.extend([
+                "/".join(codes),
+                "/".join(covs),
+                "/".join(deps),
+                "/".join(conds),
+            ])
+
+        if _ci_get(rwy, "driftingSnow", "drifting_snow") is True:
+            rwy_parts.append("DRIFTING SNOW")
+        if _ci_get(rwy, "looseSand", "loose_sand") is True:
+            rwy_parts.append("LOOSE SAND")
+        if _ci_get(rwy, "chemicalTreatment", "chemical_treatment") is True:
+            rwy_parts.append("CHEMICALLY TREATED")
+        if _ci_get(rwy, "adjacentSnowbanks", "adjacent_snowbanks") is True:
+            rwy_parts.append("ADJACENT SNOWBANKS")
+
+        cw = _ci_get(rwy, "clearedWidth", "cleared_width")
+        if cw is not None and str(cw).strip():
+            rwy_parts.append(f"CLEARED WIDTH {str(cw).strip().upper()}")
+        cl = _ci_get(rwy, "clearedLength", "cleared_length")
+        if cl is not None and str(cl).strip():
+            rwy_parts.append(f"CLEARED LENGTH {str(cl).strip().upper()}")
+
+        rw_rem = _ci_get(rwy, "remarks", "remark", "comment", "comments", "text", "plainLanguage")
+        if isinstance(rw_rem, str) and rw_rem.strip():
+            rwy_parts.append(re.sub(r"\s+", " ", rw_rem.strip().upper()))
+
+        parts.append(" ".join(rwy_parts))
+
+    for extra_k in ("taxiway", "apron", "situationalAwareness", "remarks", "remark", "comment", "comments", "text", "plainLanguage"):
+        extra_v = _ci_get(item, extra_k)
+        if isinstance(extra_v, str) and extra_v.strip():
+            parts.append(re.sub(r"\s+", " ", extra_v.strip().upper()))
+
+    return " ".join(parts), icaos_found
+
+
 def _reconstruct_item_to_raw(item: Dict[str, Any], fallback_icao: str = "") -> Tuple[Optional[str], List[str], bool]:
     global _EE_SCHEMA_LOGGED
     ref_utc = datetime.datetime.now(datetime.timezone.utc)
+
+    # Supporto nativo per oggetti SNOWTAM EANS con chiave `runway` / `runways`
+    if _ci_get(item, "runway", "runways") is not None:
+        raw_sw, icaos_sw = _reconstruct_eans_snowtam_to_raw(item, fallback_icao=fallback_icao)
+        return raw_sw, icaos_sw, True
 
     icaos_found: List[str] = []
     loc_val = _ci_get(
@@ -955,6 +1128,7 @@ def _walk_estonia_json(node: Any, out_list: List[Tuple[str, List[str], bool]], c
         notam_signals = {
             "raw", "rawtext", "icaomessage", "message", "text", "iteme", "item_e", "e",
             "notamid", "notamnumber", "body", "description", "snowtamtext",
+            "runway", "runways",
         }
         has_nested_collections = any(
             isinstance(v, (list, dict)) and str(k).lower() in (
@@ -989,7 +1163,28 @@ def _fetch_estonia_notams(icao: str) -> Dict[str, Any]:
     payload = json.loads(raw_json_text)
 
     extracted: List[Tuple[str, List[str], bool]] = []
-    _walk_estonia_json(payload, extracted)
+    if isinstance(payload, dict) and isinstance(payload.get("dynamicData"), dict):
+        dyn = payload["dynamicData"]
+        for sw_item in (dyn.get("snowtams") or []):
+            if isinstance(sw_item, str) and sw_item.strip():
+                txt = re.sub(r"\s+", " ", sw_item.strip())
+                icaos = list(dict.fromkeys(re.findall(r"\b(?:A\)|SNOWTAM\s+\d{4}|SW[A-Z]{2}\d{4})\s+([A-Z]{4})\b", txt.upper())))
+                extracted.append((txt, icaos, True))
+            elif isinstance(sw_item, dict):
+                raw_sw, icaos_sw = _reconstruct_eans_snowtam_to_raw(sw_item)
+                if raw_sw:
+                    extracted.append((raw_sw, icaos_sw, True))
+        for n_item in (dyn.get("notams") or []):
+            if isinstance(n_item, str) and n_item.strip():
+                txt = re.sub(r"\s+", " ", n_item.strip())
+                icaos = list(dict.fromkeys(re.findall(r"\bA\)\s*([A-Z]{4})\b", txt.upper())))
+                extracted.append((txt, icaos, is_snowtam_message(txt)))
+            elif isinstance(n_item, dict):
+                raw_n, icaos_n, is_snow = _reconstruct_item_to_raw(n_item)
+                if raw_n:
+                    extracted.append((raw_n, icaos_n, is_snow))
+    else:
+        _walk_estonia_json(payload, extracted)
 
     notams: List[str] = []
     snowtams: List[str] = []
