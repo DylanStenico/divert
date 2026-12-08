@@ -695,9 +695,10 @@ def _read_airports_from_excel_disk(filepath: str = EXCEL_PATH) -> Tuple[List[Dic
         elif airports_map[icao]["tdf"] is None and tdf_val is not None:
             airports_map[icao]["tdf"] = tdf_val
 
+        rwy_clean = str(rwy).strip() if rwy is not None else ""
         proc = {
             "row_excel": r,
-            "rwy": str(rwy).strip() if rwy is not None else "CIRCLING",
+            "rwy": rwy_clean or "CIRCLING",
             "approach": str(approach).strip() if approach else "N/A",
             "req_type": req_type,
             "var_mag": var_mag,
@@ -930,7 +931,7 @@ def _check_wind(
 
 
 def _check_winds(
-     src_name: str,
+    src_name: str,
     wind_tuples: List[tuple],
     rwy_str: Optional[str],
     var_mag: str,
@@ -1051,7 +1052,7 @@ def evaluate_pri0_sma15_at_slot(
 
 
 def evaluate_procedure_at_slot(
-   proc: Dict[str, Any],
+    proc: Dict[str, Any],
     icao: str,
     is_pri_zero: bool,
     slot_start: datetime.datetime,
@@ -1116,7 +1117,7 @@ def evaluate_procedure_at_slot(
             "req_type": req_type,
         }
 
-   def eval_source(src_name: str, ceil_ft: Optional[int], eff_vis_m: Optional[int], rvr_map: Dict[str, int], min_rvr: Optional[int], wind_tuples: List[tuple]) -> Dict[str, Any]:
+    def eval_source(src_name: str, ceil_ft: Optional[int], eff_vis_m: Optional[int], rvr_map: Dict[str, int], min_rvr: Optional[int], wind_tuples: List[tuple]) -> Dict[str, Any]:
         w_res = _check_winds(
             src_name, wind_tuples, proc["rwy"], proc["var_mag"], is_night, max_xwind_kt, circling_rwys=circling_rwys
         )
@@ -1378,7 +1379,7 @@ def build_full_assessment(force_download: bool = False) -> Dict[str, Any]:
 
         disabled_set = disabled_procs_map.get(icao, set())
 
-airport_rwys: List[Tuple[str, str]] = []
+        airport_rwys: List[Tuple[str, str]] = []
         seen_rwy_keys = set()
         for p in apt["procedures"]:
             pr = str(p.get("rwy") or "").strip()
