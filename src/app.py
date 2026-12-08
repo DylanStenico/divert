@@ -877,10 +877,13 @@ def _check_wind(
     var_mag: str,
     is_night: bool,
     max_xwind_kt: float = DEFAULT_MAX_XWIND_KT,
+    circling_rwys: Optional[List[Any]] = None,
 ) -> Dict[str, Any]:
     max_total_wind = MAX_TOTAL_WIND_NIGHT_KT if is_night else MAX_TOTAL_WIND_DAY_KT
     wdir, wspd, wgst, wraw = wind_tuple
-    wind_comp = compute_wind_components(wdir, wspd, wgst, rwy_str, var_mag, wind_raw=wraw)
+    wind_comp = compute_wind_components(
+        wdir, wspd, wgst, rwy_str, var_mag, wind_raw=wraw, circling_rwys=circling_rwys
+    )
     op_wind_kt = _calc_op_wind_kt(wspd, wgst)
 
     max_hw = wind_comp.get("max_headwind_kt")
@@ -927,12 +930,13 @@ def _check_wind(
 
 
 def _check_winds(
-    src_name: str,
+     src_name: str,
     wind_tuples: List[tuple],
     rwy_str: Optional[str],
     var_mag: str,
     is_night: bool,
     max_xwind_kt: float = DEFAULT_MAX_XWIND_KT,
+    circling_rwys: Optional[List[Any]] = None,
 ) -> Dict[str, Any]:
     """
     Valuta tutti i venti attivi nella fascia oraria (es. base + TEMPO/BECMG) sulla singola pista.
@@ -940,9 +944,14 @@ def _check_winds(
     """
     valid_tuples = [w for w in wind_tuples if w and len(w) == 4 and w[3] != "N/A"]
     if not valid_tuples:
-        return _check_wind(src_name, (None, None, None, "N/A"), rwy_str, var_mag, is_night, max_xwind_kt)
+        return _check_wind(
+            src_name, (None, None, None, "N/A"), rwy_str, var_mag, is_night, max_xwind_kt, circling_rwys=circling_rwys
+        )
 
-    evals = [_check_wind(src_name, wt, rwy_str, var_mag, is_night, max_xwind_kt) for wt in valid_tuples]
+    evals = [
+        _check_wind(src_name, wt, rwy_str, var_mag, is_night, max_xwind_kt, circling_rwys=circling_rwys)
+        for wt in valid_tuples
+    ]
     all_ok = all(e["ok"] for e in evals)
 
     combined_reasons: List[str] = []
@@ -1042,7 +1051,7 @@ def evaluate_pri0_sma15_at_slot(
 
 
 def evaluate_procedure_at_slot(
-    proc: Dict[str, Any],
+   proc: Dict[str, Any],
     icao: str,
     is_pri_zero: bool,
     slot_start: datetime.datetime,
@@ -1055,6 +1064,7 @@ def evaluate_procedure_at_slot(
     metar_covers_slot: bool = False,
     lat: Optional[float] = None,
     lon: Optional[float] = None,
+    circling_rwys: Optional[List[Any]] = None,
 ) -> Dict[str, Any]:
     """
     Returns slot status:
@@ -1106,8 +1116,10 @@ def evaluate_procedure_at_slot(
             "req_type": req_type,
         }
 
-    def eval_source(src_name: str, ceil_ft: Optional[int], eff_vis_m: Optional[int], rvr_map: Dict[str, int], min_rvr: Optional[int], wind_tuples: List[tuple]) -> Dict[str, Any]:
-        w_res = _check_winds(src_name, wind_tuples, proc["rwy"], proc["var_mag"], is_night, max_xwind_kt)
+   def eval_source(src_name: str, ceil_ft: Optional[int], eff_vis_m: Optional[int], rvr_map: Dict[str, int], min_rvr: Optional[int], wind_tuples: List[tuple]) -> Dict[str, Any]:
+        w_res = _check_winds(
+            src_name, wind_tuples, proc["rwy"], proc["var_mag"], is_night, max_xwind_kt, circling_rwys=circling_rwys
+        )
         g_res = _check_vis_ceil_threshold(src_name, ceil_ft, eff_vis_m, rvr_map, min_rvr, proc["rwy"], req_ceil_g, req_vis_g, req_type)
         green_ok = w_res["ok"] and g_res["ok"]
 
@@ -1366,6 +1378,17 @@ def build_full_assessment(force_download: bool = False) -> Dict[str, Any]:
 
         disabled_set = disabled_procs_map.get(icao, set())
 
+airport_rwys: List[Tuple[str, str]] = []
+        seen_rwy_keys = set()
+        for p in apt["procedures"]:
+            pr = str(p.get("rwy") or "").strip()
+            pv = str(p.get("var_mag") or apt.get("var_mag") or "0E").strip()
+            if re.match(r"^\d{2}", pr):
+                key = (int(pr[:2]) * 10, pv.upper())
+                if key not in seen_rwy_keys:
+                    seen_rwy_keys.add(key)
+                    airport_rwys.append((pr, pv))
+
         proc_results = []
         for proc in apt["procedures"]:
             pkey = make_proc_key(proc)
@@ -1387,6 +1410,7 @@ def build_full_assessment(force_download: bool = False) -> Dict[str, Any]:
                     metar_covers_slot=metar_covers,
                     lat=apt.get("lat"),
                     lon=apt.get("lon"),
+                    circling_rwys=airport_rwys,
                 )
                 ev["hour_label"] = s_start.strftime("%H:%M")
                 ev["day_label"] = s_start.strftime("%d/%m")
