@@ -12,6 +12,4 @@ RUN pip install --no-cache-dir -r requirements.txt \
 
 COPY . .
 
-# Sostituisci con lo stesso Start Command che usi già su Render
-# (es. gunicorn app:app ... oppure python app.py)
 CMD ["sh", "-c", "gunicorn --workers 1 --threads 16 --timeout 120 app:app"]
