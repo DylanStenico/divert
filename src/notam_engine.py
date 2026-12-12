@@ -798,7 +798,10 @@ def _lt_solve_cf_and_download_xlsx(timeout_sec: int = 20) -> bytes:
             "user_data_dir": _LT_PROFILE_DIR,
             "headless": use_headless,
             "accept_downloads": True,
-            "args": ["--disable-blink-features=AutomationControlled"],
+            "args": ["--disable-blink-features=AutomationControlled",
+            "--no-sandbox",
+            "--disable-dev-shm-usage",
+                    ],
         }
         if engine_name == "patchright":
             launch_kwargs["channel"] = "chrome"
