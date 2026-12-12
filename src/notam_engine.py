@@ -928,7 +928,6 @@ def _parse_ans_lt_xlsx(xlsx_bytes: bytes, icao: str) -> Tuple[List[str], List[st
                 if idx < len(headers) and headers[idx]:
                     row_map[headers[idx]] = val
 
-            # Cerca se una cella contiene già il messaggio NOTAM/SNOWTAM completo
             raw_full = None
             for cell_txt in all_cells:
                 up = cell_txt.upper()
@@ -939,7 +938,6 @@ def _parse_ans_lt_xlsx(xlsx_bytes: bytes, icao: str) -> Tuple[List[str], List[st
                     break
 
             if not raw_full:
-                # Ricostruzione da colonne separate dell'export ans.lt
                 item_txt = _ci_get(
                     row_map, "item", "text", "message", "notam", "description",
                     "item e", "item_e", "e)", "e", "content", "body",
@@ -957,7 +955,6 @@ def _parse_ans_lt_xlsx(xlsx_bytes: bytes, icao: str) -> Tuple[List[str], List[st
                 d_raw = _ci_get(row_map, "schedule", "item d", "d)", "d")
 
                 if not item_txt:
-                    # Fallback: prendi la cella testuale più lunga della riga
                     item_txt = max(all_cells, key=len, default="")
 
                 if not item_txt:
@@ -977,7 +974,7 @@ def _parse_ans_lt_xlsx(xlsx_bytes: bytes, icao: str) -> Tuple[List[str], List[st
                     parts.append(f"B) {b_str}")
                 if c_str:
                     parts.append(f"C) {c_str}")
-               if d_raw:
+                if d_raw:
                     d_clean = re.sub(r"\s+", " ", str(d_raw).strip())
                     if d_clean:
                         parts.append(f"D) {d_clean}")
@@ -992,8 +989,10 @@ def _parse_ans_lt_xlsx(xlsx_bytes: bytes, icao: str) -> Tuple[List[str], List[st
                 belongs = True
             elif re.search(rf"\b(?:SNOWTAM\s+\d{{4}}|SW[A-Z]{{2}}\d{{4}})\s+{ic_up}\b", up_full):
                 belongs = True
-            elif re.search(rf"\b{ic_up}\b", str(_ci_get(row_map, "icao", "a_icao_code", "icao code", "location", "aerodrome", "a)") or "").upper()):
-                belongs = True
+            else:
+                loc_cell = str(_ci_get(row_map, "icao", "a_icao_code", "icao code", "location", "aerodrome", "a)") or "").upper()
+                if loc_cell and re.search(rf"\b{ic_up}\b", loc_cell):
+                    belongs = True
 
             if belongs:
                 if is_snowtam_message(raw_full):
