@@ -18,7 +18,8 @@ Ordine di risoluzione per ogni aeroporto:
 Per cambiare teatro operativo (es. Italia LI*) basta sostituire questo file `notam_engine.py`
 insieme al file Excel, senza modificare `app.py` né `weather_engine.py`.
 """
-
+import io
+import sys
 import os
 import re
 import json
@@ -713,16 +714,321 @@ def _dedupe_preserve_order(items: List[str]) -> List[str]:
 
 
 # ==============================================================================
-# PROVIDER 1: LITUANIA (EY*) — VERIFICA MANUALE (ans.lt protetto da Cloudflare)
-# Nessun feed storico/non affidabile viene interrogato per sicurezza operativa.
+# PROVIDER 1: LITUANIA (EY*) — ans.lt (Cloudflare bypass via Patchright/Playwright + XLSX)
 # ==============================================================================
-def _fetch_lithuania_manual(icao: str) -> Dict[str, Any]:
-    return make_empty_notam_entry(
-        status="UNAVAILABLE",
-        source="Manual",
-        note="IMPOSSIBILE SCARICARE I DATI - VERIFICA SU ans.lt",
-    )
+LITHUANIA_BASE_URL = "https://ans.lt/notams"
+LITHUANIA_EXPORT_URL = (
+    "https://ans.lt/notams/export"
+    "?item=Item&format=xlsx&query=&msg_id=&a_icao_code=&series=&datetime="
+)
 
+_LT_FEED_LOCK = threading.Lock()
+_LT_FEED_CACHE: Optional[Tuple[float, bytes]] = None
+_LT_CF_COOKIE_CACHE: Dict[str, Any] = {
+    "cookies": None,
+    "user_agent": _BROWSER_HEADERS["User-Agent"],
+    "updated_at": 0.0,
+}
+_LT_PROFILE_DIR = os.path.join(tempfile.gettempdir(), "divert_ans_lt_profile")
+
+
+def _is_valid_xlsx_bytes(data: bytes) -> bool:
+    return bool(data) and data[:2] == b"PK" and len(data) > 200
+
+
+def _lt_fetch_xlsx_with_cached_cookies(timeout: int = 12) -> Optional[bytes]:
+    """Fast-path: prova a scaricare l'.xlsx con curl_cffi riusando i cookie Cloudflare in cache."""
+    cookies = _LT_CF_COOKIE_CACHE.get("cookies")
+    ua = _LT_CF_COOKIE_CACHE.get("user_agent") or _BROWSER_HEADERS["User-Agent"]
+    if not cookies or _cffi_requests is None:
+        return None
+
+    try:
+        sess = _cffi_requests.Session(impersonate="chrome")
+        for c in cookies:
+            name = c.get("name")
+            value = c.get("value")
+            domain = c.get("domain") or "ans.lt"
+            if name and value:
+                sess.cookies.set(name, value, domain=domain)
+
+        r = sess.get(
+            LITHUANIA_EXPORT_URL,
+            headers={
+                "User-Agent": ua,
+                "Referer": LITHUANIA_BASE_URL,
+                "Accept": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,*/*",
+            },
+            timeout=timeout,
+        )
+        if r.status_code == 200 and _is_valid_xlsx_bytes(r.content):
+            return r.content
+    except Exception:
+        pass
+    return None
+
+
+def _lt_solve_cf_and_download_xlsx(timeout_sec: int = 20) -> bytes:
+    """
+    Apre ans.lt/notams tramite Patchright (preferito) o Playwright con profilo persistente,
+    attende il superamento della challenge Cloudflare e scarica l'.xlsx completo.
+    """
+    sync_playwright_fn = None
+    engine_name = ""
+    try:
+        from patchright.sync_api import sync_playwright as _pw_sync  # type: ignore
+        sync_playwright_fn = _pw_sync
+        engine_name = "patchright"
+    except Exception:
+        try:
+            from playwright.sync_api import sync_playwright as _pw_sync  # type: ignore
+            sync_playwright_fn = _pw_sync
+            engine_name = "playwright"
+        except Exception as e:
+            raise RuntimeError(
+                "Né patchright né playwright installati (pip install patchright openpyxl && patchright install chromium)"
+            ) from e
+
+    os.makedirs(_LT_PROFILE_DIR, exist_ok=True)
+    # Su Windows/macOS o Linux con X11 usa headless=False (passa Cloudflare molto più spesso)
+    use_headless = sys.platform.startswith("linux") and not os.environ.get("DISPLAY")
+
+    with sync_playwright_fn() as p:
+        launch_kwargs: Dict[str, Any] = {
+            "user_data_dir": _LT_PROFILE_DIR,
+            "headless": use_headless,
+            "accept_downloads": True,
+            "args": ["--disable-blink-features=AutomationControlled"],
+        }
+        if engine_name == "patchright":
+            launch_kwargs["channel"] = "chrome"
+
+        try:
+            context = p.chromium.launch_persistent_context(**launch_kwargs)
+        except Exception:
+            # Fallback al Chromium bundled se Chrome di sistema non è presente
+            launch_kwargs.pop("channel", None)
+            context = p.chromium.launch_persistent_context(**launch_kwargs)
+
+        try:
+            page = context.pages[0] if context.pages else context.new_page()
+            page.goto(LITHUANIA_BASE_URL, wait_until="domcontentloaded", timeout=15000)
+
+            deadline = time.monotonic() + timeout_sec
+            cf_passed = False
+            while time.monotonic() < deadline:
+                try:
+                    title = (page.title() or "").lower()
+                    body_txt = page.inner_text("body") if page.locator("body").count() else ""
+                except Exception:
+                    title, body_txt = "", ""
+
+                still_cf = (
+                    "just a moment" in title
+                    or "attention required" in title
+                    or "checking your browser" in body_txt.lower()
+                )
+                has_notam_dom = (
+                    "eyvl" in body_txt.lower()
+                    or "eyvi" in body_txt.lower()
+                    or "notam" in body_txt.lower()
+                    or page.locator("a[href*='/notams/export']").count() > 0
+                )
+                if not still_cf and has_notam_dom:
+                    cf_passed = True
+                    break
+                page.wait_for_timeout(600)
+
+            if not cf_passed:
+                raise RuntimeError("Cloudflare challenge non superata entro il timeout su ans.lt")
+
+            # Salva cookie e User-Agent per i cicli successivi
+            try:
+                _LT_CF_COOKIE_CACHE["cookies"] = context.cookies()
+                _LT_CF_COOKIE_CACHE["user_agent"] = page.evaluate("() => navigator.userAgent")
+                _LT_CF_COOKIE_CACHE["updated_at"] = time.monotonic()
+            except Exception:
+                pass
+
+            # Tentativo 1: richiesta HTTP diretta dentro il contesto autenticato del browser
+            resp = context.request.get(
+                LITHUANIA_EXPORT_URL,
+                headers={"Referer": LITHUANIA_BASE_URL},
+                timeout=15000,
+            )
+            if resp.ok:
+                raw_bytes = resp.body()
+                if _is_valid_xlsx_bytes(raw_bytes):
+                    return raw_bytes
+
+            # Tentativo 2: intercetta il download nativo del browser
+            with page.expect_download(timeout=15000) as dl_info:
+                page.evaluate(f"() => {{ window.location.href = {json.dumps(LITHUANIA_EXPORT_URL)}; }}")
+            download = dl_info.value
+            dl_path = download.path()
+            if dl_path and os.path.exists(dl_path):
+                with open(dl_path, "rb") as fh:
+                    raw_bytes = fh.read()
+                if _is_valid_xlsx_bytes(raw_bytes):
+                    return raw_bytes
+
+            raise RuntimeError("ans.lt/notams/export non ha restituito un file .xlsx valido")
+        finally:
+            context.close()
+
+
+def _fetch_lithuania_shared_xlsx() -> bytes:
+    global _LT_FEED_CACHE
+    now = time.monotonic()
+    with _LT_FEED_LOCK:
+        if _LT_FEED_CACHE and (now - _LT_FEED_CACHE[0]) < _SHARED_FEED_TTL_SEC:
+            return _LT_FEED_CACHE[1]
+
+        xlsx_bytes = _lt_fetch_xlsx_with_cached_cookies()
+        if not xlsx_bytes:
+            xlsx_bytes = _lt_solve_cf_and_download_xlsx(timeout_sec=20)
+            _notam_log("NOTAM", f"ans.lt .xlsx scaricato via browser ({len(xlsx_bytes)} bytes)")
+        else:
+            _notam_log("NOTAM", f"ans.lt .xlsx scaricato via cookie cache ({len(xlsx_bytes)} bytes)")
+
+        _LT_FEED_CACHE = (time.monotonic(), xlsx_bytes)
+        return xlsx_bytes
+
+
+def _parse_ans_lt_xlsx(xlsx_bytes: bytes, icao: str) -> Tuple[List[str], List[str]]:
+    try:
+        import openpyxl  # type: ignore
+    except Exception as e:
+        raise RuntimeError("Modulo 'openpyxl' non installato (pip install openpyxl)") from e
+
+    ref_utc = datetime.datetime.now(datetime.timezone.utc)
+    ic_up = icao.upper()
+    notams: List[str] = []
+    snowtams: List[str] = []
+
+    wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes), read_only=True, data_only=True)
+    try:
+        ws = wb.active
+        rows_iter = ws.iter_rows(values_only=True)
+
+        headers: List[str] = []
+        for row in rows_iter:
+            if row and any(c is not None and str(c).strip() != "" for c in row):
+                headers = [
+                    re.sub(r"\s+", " ", str(c or "").strip()).lower()
+                    for c in row
+                ]
+                break
+
+        if not headers:
+            return [], []
+
+        for row in rows_iter:
+            if not row or not any(c is not None and str(c).strip() != "" for c in row):
+                continue
+
+            row_map: Dict[str, Any] = {}
+            all_cells: List[str] = []
+            for idx, val in enumerate(row):
+                if val is None:
+                    continue
+                s_val = str(val).strip()
+                if not s_val:
+                    continue
+                all_cells.append(s_val)
+                if idx < len(headers) and headers[idx]:
+                    row_map[headers[idx]] = val
+
+            # Cerca se una cella contiene già il messaggio NOTAM/SNOWTAM completo
+            raw_full = None
+            for cell_txt in all_cells:
+                up = cell_txt.upper()
+                if (
+                    re.search(r"\bA\)\s*[A-Z]{4}\b", up) and re.search(r"\bE\)\s*", up)
+                ) or re.search(r"\b(?:SNOWTAM\s+\d{4}|SW[A-Z]{2}\d{4})\b", up):
+                    raw_full = re.sub(r"\s+", " ", cell_txt)
+                    break
+
+            if not raw_full:
+                # Ricostruzione da colonne separate dell'export ans.lt
+                item_txt = _ci_get(
+                    row_map, "item", "text", "message", "notam", "description",
+                    "item e", "item_e", "e)", "e", "content", "body",
+                )
+                msg_id = _ci_get(
+                    row_map, "id", "msg_id", "msg id", "notam id", "notam", "number",
+                )
+                series = _ci_get(row_map, "series", "ser")
+                loc = _ci_get(
+                    row_map, "icao", "a_icao_code", "icao code", "location",
+                    "aerodrome", "item a", "a)", "a", "fir",
+                )
+                b_raw = _ci_get(row_map, "valid from", "from", "start", "item b", "b)", "b", "datetime")
+                c_raw = _ci_get(row_map, "valid to", "to", "end", "until", "item c", "c)", "c")
+                d_raw = _ci_get(row_map, "schedule", "item d", "d)", "d")
+
+                if not item_txt:
+                    # Fallback: prendi la cella testuale più lunga della riga
+                    item_txt = max(all_cells, key=len, default="")
+
+                if not item_txt:
+                    continue
+
+                nid_str = str(msg_id).strip().upper() if msg_id else "NOTAM"
+                if series and nid_str.isdigit():
+                    nid_str = f"{str(series).strip().upper()}{nid_str.zfill(4)}"
+
+                b_str = _format_dt_to_icao_bc(b_raw, ref_utc, allow_perm=False)
+                c_str = _format_dt_to_icao_bc(c_raw, ref_utc, allow_perm=True)
+
+                parts = [nid_str]
+                if loc:
+                    parts.append(f"A) {str(loc).strip().upper()}")
+                if b_str:
+                    parts.append(f"B) {b_str}")
+                if c_str:
+                    parts.append(f"C) {c_str}")
+                if d_raw:
+                    parts.append(f"D) {re.sub(r'\s+', ' ', str(d_raw).strip())}")
+                parts.append(f"E) {re.sub(r'\s+', ' ', str(item_txt).strip())}")
+                raw_full = " ".join(parts)
+
+            up_full = raw_full.upper()
+            belongs = False
+            m_a = re.search(r"\bA\)\s*([A-Z0-9\s]{4,24}?)(?:\s+[BCDE]\)|\s*$)", up_full)
+            if m_a and re.search(rf"\b{ic_up}\b", m_a.group(1)):
+                belongs = True
+            elif re.search(rf"\b(?:SNOWTAM\s+\d{{4}}|SW[A-Z]{{2}}\d{{4}})\s+{ic_up}\b", up_full):
+                belongs = True
+            elif re.search(rf"\b{ic_up}\b", str(_ci_get(row_map, "icao", "a_icao_code", "icao code", "location", "aerodrome", "a)") or "").upper()):
+                belongs = True
+
+            if belongs:
+                if is_snowtam_message(raw_full):
+                    snowtams.append(raw_full)
+                else:
+                    notams.append(raw_full)
+    finally:
+        wb.close()
+
+    return _filter_cancelled_and_replaced_notams(notams), _dedupe_preserve_order(snowtams)
+
+
+def _fetch_lithuania_notams(icao: str) -> Dict[str, Any]:
+    ic_up = icao.upper()
+    xlsx_bytes = _fetch_lithuania_shared_xlsx()
+    notams, snowtams = _parse_ans_lt_xlsx(xlsx_bytes, ic_up)
+
+    note = f"{len(snowtams)} SNOWTAM / {len(notams)} NOTAM (ans.lt)" if snowtams else f"Nessun SNOWTAM ({len(notams)} NOTAM, ans.lt)"
+    _notam_log("NOTAM", f"{ic_up} [ans.lt]: notam={len(notams)}, snowtam={len(snowtams)}")
+    return {
+        "raw_notams": notams,
+        "raw_snowtams": snowtams,
+        "status": "OK",
+        "source": "ans.lt",
+        "note": note,
+        "error": None,
+    }
 
 # ==============================================================================
 # PROVIDER 2: ESTONIA (EE*) — JSON DIRETTO aim.eans.ee
@@ -1385,7 +1691,7 @@ def _default_unavailable_provider(icao: str) -> Dict[str, Any]:
 ICAO_PROVIDERS: Dict[str, Callable[[str], Dict[str, Any]]] = {}
 
 PREFIX_PROVIDERS: Dict[str, Callable[[str], Dict[str, Any]]] = {
-    "EY": _fetch_lithuania_manual,    # Lituania -> N.D. sicuro (ans.lt dietro Cloudflare anti-bot)
+    "EY": _fetch_lithuania_notams,    # Lituania -> ans.lt (.xlsx via Patchright/Playwright + cookie cache)
     "EE": _fetch_estonia_notams,      # Estonia  -> aim.eans.ee area24.json
     "EV": _fetch_latvia_notams,       # Lettonia -> ais.lgs.lv All valid
     "EP": _fetch_poland_faa_notams,   # Polonia  -> notams.aim.faa.gov (session warmup + stealth)
@@ -1437,7 +1743,7 @@ def fetch_live_notams_and_snowtams(icaos: List[str]) -> Dict[str, Dict[str, Any]
     with ThreadPoolExecutor(max_workers=max_w) as pool:
         futs = [pool.submit(_run_one, ic) for ic in icaos]
         try:
-            for fut in as_completed(futs, timeout=25):
+            for fut in as_completed(futs, timeout=35):
                 try:
                     fut.result()
                 except Exception:
