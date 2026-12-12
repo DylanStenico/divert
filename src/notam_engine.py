@@ -794,24 +794,17 @@ def _lt_solve_cf_and_download_xlsx(timeout_sec: int = 20) -> bytes:
     use_headless = sys.platform.startswith("linux") and not os.environ.get("DISPLAY")
 
     with sync_playwright_fn() as p:
-        launch_kwargs: Dict[str, Any] = {
-            "user_data_dir": _LT_PROFILE_DIR,
-            "headless": use_headless,
-            "accept_downloads": True,
-            "args": ["--disable-blink-features=AutomationControlled",
-            "--no-sandbox",
-            "--disable-dev-shm-usage",
-                    ],
-        }
-        if engine_name == "patchright":
-            launch_kwargs["channel"] = "chrome"
-
-        try:
-            context = p.chromium.launch_persistent_context(**launch_kwargs)
-        except Exception:
-            # Fallback al Chromium bundled se Chrome di sistema non è presente
-            launch_kwargs.pop("channel", None)
-            context = p.chromium.launch_persistent_context(**launch_kwargs)
+       context = p.chromium.launch_persistent_context(
+            user_data_dir=_LT_PROFILE_DIR,
+            headless=use_headless,
+            no_viewport=True,
+            accept_downloads=True,
+            args=[
+                "--disable-blink-features=AutomationControlled",
+                "--no-sandbox",
+                "--disable-dev-shm-usage",
+            ],
+        )
 
         try:
             page = context.pages[0] if context.pages else context.new_page()
