@@ -984,9 +984,12 @@ def _parse_ans_lt_xlsx(xlsx_bytes: bytes, icao: str) -> Tuple[List[str], List[st
                     parts.append(f"B) {b_str}")
                 if c_str:
                     parts.append(f"C) {c_str}")
-                if d_raw:
-                    parts.append(f"D) {re.sub(r'\s+', ' ', str(d_raw).strip())}")
-                parts.append(f"E) {re.sub(r'\s+', ' ', str(item_txt).strip())}")
+               if d_raw:
+                    d_clean = re.sub(r"\s+", " ", str(d_raw).strip())
+                    if d_clean:
+                        parts.append(f"D) {d_clean}")
+                e_clean = re.sub(r"\s+", " ", str(item_txt).strip())
+                parts.append(f"E) {e_clean}")
                 raw_full = " ".join(parts)
 
             up_full = raw_full.upper()
