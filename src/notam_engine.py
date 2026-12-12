@@ -774,27 +774,23 @@ def _lt_solve_cf_and_download_xlsx(timeout_sec: int = 20) -> bytes:
     attende il superamento della challenge Cloudflare e scarica l'.xlsx completo.
     """
     sync_playwright_fn = None
-    engine_name = ""
     try:
         from patchright.sync_api import sync_playwright as _pw_sync  # type: ignore
         sync_playwright_fn = _pw_sync
-        engine_name = "patchright"
     except Exception:
         try:
             from playwright.sync_api import sync_playwright as _pw_sync  # type: ignore
             sync_playwright_fn = _pw_sync
-            engine_name = "playwright"
         except Exception as e:
             raise RuntimeError(
                 "Né patchright né playwright installati (pip install patchright openpyxl && patchright install chromium)"
             ) from e
 
     os.makedirs(_LT_PROFILE_DIR, exist_ok=True)
-    # Su Windows/macOS o Linux con X11 usa headless=False (passa Cloudflare molto più spesso)
     use_headless = sys.platform.startswith("linux") and not os.environ.get("DISPLAY")
 
     with sync_playwright_fn() as p:
-       context = p.chromium.launch_persistent_context(
+        context = p.chromium.launch_persistent_context(
             user_data_dir=_LT_PROFILE_DIR,
             headless=use_headless,
             no_viewport=True,
@@ -805,7 +801,6 @@ def _lt_solve_cf_and_download_xlsx(timeout_sec: int = 20) -> bytes:
                 "--disable-dev-shm-usage",
             ],
         )
-
         try:
             page = context.pages[0] if context.pages else context.new_page()
             page.goto(LITHUANIA_BASE_URL, wait_until="domcontentloaded", timeout=15000)
@@ -838,7 +833,6 @@ def _lt_solve_cf_and_download_xlsx(timeout_sec: int = 20) -> bytes:
             if not cf_passed:
                 raise RuntimeError("Cloudflare challenge non superata entro il timeout su ans.lt")
 
-            # Salva cookie e User-Agent per i cicli successivi
             try:
                 _LT_CF_COOKIE_CACHE["cookies"] = context.cookies()
                 _LT_CF_COOKIE_CACHE["user_agent"] = page.evaluate("() => navigator.userAgent")
@@ -846,7 +840,6 @@ def _lt_solve_cf_and_download_xlsx(timeout_sec: int = 20) -> bytes:
             except Exception:
                 pass
 
-            # Tentativo 1: richiesta HTTP diretta dentro il contesto autenticato del browser
             resp = context.request.get(
                 LITHUANIA_EXPORT_URL,
                 headers={"Referer": LITHUANIA_BASE_URL},
@@ -857,9 +850,9 @@ def _lt_solve_cf_and_download_xlsx(timeout_sec: int = 20) -> bytes:
                 if _is_valid_xlsx_bytes(raw_bytes):
                     return raw_bytes
 
-            # Tentativo 2: intercetta il download nativo del browser
             with page.expect_download(timeout=15000) as dl_info:
-                page.evaluate(f"() => {{ window.location.href = {json.dumps(LITHUANIA_EXPORT_URL)}; }}")
+                url_js = json.dumps(LITHUANIA_EXPORT_URL)
+                page.evaluate(f"() => {{ window.location.href = {url_js}; }}")
             download = dl_info.value
             dl_path = download.path()
             if dl_path and os.path.exists(dl_path):
